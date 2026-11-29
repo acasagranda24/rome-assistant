@@ -116,6 +116,14 @@ Reproduce: `uv run python eval/run_eval.py --questions eval/golden.jsonl --out e
 - **Prompt injection**: tested with 3 questions only; a determined attacker could still succeed.
 - **The LLM judge can make mistakes**: check a sample of verdicts by hand.
 
+## Team workflow
+
+- One branch per task (`git checkout -b eval-ollama`), then a pull request to `main`; one teammate reviews it.
+- CI (GitHub Actions) runs on every pull request: compile check, no-secret check, corpus and index rebuild,
+  offline smoke test and retrieval-only evaluation. Merge only when it is green.
+- `.env` holds your OpenRouter key and is git-ignored: never commit it.
+- Code freeze: tag `v1.0` before Wednesday 2 December, 23:59 (`git tag v1.0 && git push --tags`).
+
 ## Repository layout
 
 ```
