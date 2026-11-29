@@ -31,7 +31,9 @@ def search_jobs(retriever, query: str, domain: str | None = None) -> dict:
     if domain not in ("M", "K"):
         domain = None
     hits = retriever.search(query, k=5, domain=domain)
-    return {"results": [{"code": c["code"], "title": c["title"], "section": c["section"],
+    return {"note": "Closest matches only. If none of these titles is the job asked about, "
+                    "that job is NOT in the corpus: say so and do not use these sheets instead.",
+            "results": [{"code": c["code"], "title": c["title"], "section": c["section"],
                          "text": c["text"][:700]} for c in hits]}
 
 

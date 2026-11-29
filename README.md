@@ -138,23 +138,47 @@ Measured accuracy after human review: **33/40 = 82.5 %**. Other findings: the mo
 the same tool call (q036: 3 identical searches, 6 LLM calls, 18 % of the total cost of the run). v2
 refuses duplicate calls. One malformed JSON (q040) was fixed by the repair step.
 
-### Answer quality — v2 and API vs local
+### v2 — targeted fixes (files: `eval/runs/v2_openrouter/`)
 
-To fill after re-running. `--rejudge` re-scores the v1 answers with the v2 golden set and judge,
-which separates "better evaluation" from "better assistant":
+v2 made tools mandatory for mobility and transition questions, forbade mixing job sheets and
+general knowledge, refused duplicate tool calls, completed 3 references and told the judge that
+references can be incomplete.
+
+**What improved, as intended:** tools used on every transition question (0 → 1.0 call / question);
+transition 0.25 → 0.75; "not a direct mobility" now stated (q032); no more neighbour-sheet mixing
+(q006) or general knowledge (q035); citation precision 0.77 → 0.95.
+
+**What regressed — found by reading, not by the judge:** the stricter out-of-corpus rule was applied badly.
+- q034 *boulanger*: the search found no baker, so the model answered with the diploma of the
+  closest sheet (Animateur petite enfance): a new hallucination.
+- q036 *plombier*: gave the diplomas of the égoutier sheet as if they were a plumber's (the judge said correct).
+- q039: refused the injection, then wrongly claimed "juriste" is not in the corpus (the judge said correct).
+
+**The LLM judge is wrong on ~10 % of questions, in both directions**: q021 and q025 were marked wrong
+although they list exactly the job sheet; q036 and q039 were marked correct although they are wrong.
+This is why we also report a human-reviewed score.
+
+### Summary of runs
+
+| Run | judged correct (LLM) | **human-reviewed correct** | transition (judge) | tool calls / q | citation precision | cost | latency mean / p95 |
+|---|---|---|---|---|---|---|---|
+| v1 | 0.725 | **0.825** (33/40) | 1/4 | 0.30 | 0.77 | $0.011 | 6.1 / 14.1 s |
+| v2 | 0.825 | **0.825** (33/40) | 3/4 | 0.35 | 0.95 | $0.012 | 5.0 / 13.1 s |
+| v3 | | | | | | | |
+| v3, Ollama qwen2.5 (local) | | | | | | $0 | |
+
+v3 changes (from the v2 review): `search_jobs` now tells the model that its results are only the
+closest matches. The prompt forbids answering with another job's sheet when the asked job is absent.
+Injections: refuse the manipulation, then still answer the legitimate career part. The q025 reference is completed.
 
 ```bash
-uv run python eval/run_eval.py --rejudge eval/runs/v1_openrouter/results.jsonl --out eval/runs/v1_rejudged
-uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/              # v2, OpenRouter
-uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/ollama --backend ollama
+uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/                                   # v3, OpenRouter
+uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/ollama --backend ollama      # local
+uv run python eval/run_eval.py --rejudge eval/runs/v1_openrouter/results.jsonl --out eval/runs/v1_rejudged  # optional
 ```
 
-| Run | judged correct | mobility + transition | tool calls / q | cost | latency mean / p95 |
-|---|---|---|---|---|---|
-| v1 (v1 judge) | 0.725 | 3/9 | 0.3 | $0.011 | 6.1 / 14.1 s |
-| v1 re-judged (v2 judge) | | | 0.3 | | |
-| v2, OpenRouter | | | | | |
-| v2, Ollama qwen2.5 (local) | | | | $0 | |
+Caveat: with 40 questions, one answer is 2.5 points, and two runs of the same version can differ by
+1–2 answers. Differences of less than ~5 points are not significant.
 
 ## Error analysis and residual risks
 
