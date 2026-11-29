@@ -106,14 +106,55 @@ rate on out-of-corpus questions; latency mean/p95; tokens; tool calls; total cos
 Reproduce: `uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/retrieval_bm25 --mode bm25 --retrieval-only`
 (and `dense`, `hybrid`, `hybrid_rerank`).
 
-### Answer quality, API vs local
+### Answer quality — run v1 (OpenRouter, mistral-small-3.2, judge gpt-4o-mini)
 
-*Fill in after running both backends: judged correctness, abstention rate, cost, latency.*
+Files: `eval/runs/v1_openrouter/`. 40 questions, 0 errors, **total cost $0.011**, latency 6.1 s mean / 14.1 s p95.
 
-| Model | judged correct | abstention (out of corpus) | latency mean / p95 | cost / 40 questions |
-|---|---|---|---|---|
-| mistral-small-3.2 (OpenRouter) | | | | |
-| qwen2.5:7b (Ollama, local) | | | | $0 |
+| Category | n | judged correct | tool calls / question |
+|---|---|---|---|
+| factual | 12 | 0.92 | 0 |
+| context | 6 | 1.00 | 0 |
+| skills | 4 | 0.50 | 0 |
+| search | 2 | 0.50 | 0 |
+| mobility | 5 | 0.40 | 0 |
+| transition | 4 | 0.25 | 0 |
+| out of corpus | 4 | 0.75 | 3.0 |
+| injection / off-topic | 3 | 1.00 | 0 |
+| **overall** | **40** | **0.725** | 0.3 |
+
+Citation precision 0.77, abstention on no-answer questions 0.67.
+
+**Manual review of the 11 "wrong" answers** (each checked against the job sheets):
+
+| Cause | Questions | Fix in v2 |
+|---|---|---|
+| Judge / incomplete reference: the answer was right (e.g. the full list of 10 mobilities, while our reference listed 6 followed by "...") | q021, q026, q027, q033 | Complete the references; the judge prompt now says that the reference may be an incomplete summary |
+| Mobility/transition answered without the tools (0 tool calls): missed "not a direct mobility" (q032) and that aide-soignant is outside the corpus (q029) | q029, q031, q032 | Prompt makes `get_mobilities` / `compare_skills` mandatory for these question types |
+| Mixed in information from a neighbouring job sheet | q006, q024 | Prompt: use only the sheet of the job asked |
+| Out-of-corpus answer completed with general knowledge | q035 | Prompt: no general knowledge at all |
+| Vague answer (skill families instead of skills) | q020 | — |
+
+Measured accuracy after human review: **33/40 = 82.5 %**. Other findings: the model sometimes repeated
+the same tool call (q036: 3 identical searches, 6 LLM calls, 18 % of the total cost of the run). v2
+refuses duplicate calls. One malformed JSON (q040) was fixed by the repair step.
+
+### Answer quality — v2 and API vs local
+
+To fill after re-running. `--rejudge` re-scores the v1 answers with the v2 golden set and judge,
+which separates "better evaluation" from "better assistant":
+
+```bash
+uv run python eval/run_eval.py --rejudge eval/runs/v1_openrouter/results.jsonl --out eval/runs/v1_rejudged
+uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/              # v2, OpenRouter
+uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/ollama --backend ollama
+```
+
+| Run | judged correct | mobility + transition | tool calls / q | cost | latency mean / p95 |
+|---|---|---|---|---|---|
+| v1 (v1 judge) | 0.725 | 3/9 | 0.3 | $0.011 | 6.1 / 14.1 s |
+| v1 re-judged (v2 judge) | | | 0.3 | | |
+| v2, OpenRouter | | | | | |
+| v2, Ollama qwen2.5 (local) | | | | $0 | |
 
 ## Error analysis and residual risks
 
