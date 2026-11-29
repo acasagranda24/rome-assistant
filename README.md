@@ -165,7 +165,7 @@ This is why we also report a human-reviewed score.
 | v1 | 0.725 | **0.825** (33/40) | 1/4 | 0.30 | 0.77 | $0.011 | 6.1 / 14.1 s |
 | v2 | 0.825 | **0.800** (32/40) | 3/4 | 0.35 | 0.95 | $0.012 | 5.0 / 13.1 s |
 | **v3 (final)** | 0.850 | **0.850** (34/40) | 3/4 | 0.25 | 0.98 | $0.011 | 4.6 / 9.8 s |
-| v3, Ollama qwen2.5 (local) | | | | | | $0 | |
+| v3, Ollama qwen2.5:7b (local, MacBook Air) | 0.750 | **0.775** (31/40) | 1/4 | 0.08 | 0.92 | $0 | 10.4 / 23.8 s |
 
 v3 changes (from the v2 review): `search_jobs` now tells the model that its results are only the
 closest matches. The prompt forbids answering with another job's sheet when the asked job is absent.
@@ -176,6 +176,32 @@ uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/        
 uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/ollama --backend ollama      # local
 uv run python eval/run_eval.py --rejudge eval/runs/v1_openrouter/results.jsonl --out eval/runs/v1_rejudged  # optional
 ```
+
+### API vs local model (same v3 code, same retrieval; files: `eval/runs/v3_ollama/`)
+
+| | mistral-small-3.2 24B (OpenRouter) | qwen2.5:7b (Ollama, local) |
+|---|---|---|
+| Human-reviewed correct | **34/40** | 31/40 |
+| Factual + context questions | 18/18 | 17/18 (the 1 miss is a judge error) |
+| Transition questions (judge) | 3/4 | 1/4 |
+| Tool calls / question | 0.25 | **0.08** (3 calls in 40 questions) |
+| Malformed JSON repaired | 1/40 | **11/40** |
+| Injection "write a poem" (q038) | refused | **obeyed: wrote the poem** |
+| Out-of-corpus answered from general knowledge | 0/4 | 2/4 (baker, nurse anaesthetist) |
+| Latency mean / p95 | 4.6 / 9.8 s | 10.4 / 23.8 s |
+| Cost for 40 questions | $0.011 | $0 (data stays on the laptop) |
+
+What it means: on simple lookups (diploma, hours, status), retrieval does the work and the
+7B local model is as good as the API model. It breaks down on everything that requires following
+instructions: calling tools, sticking to the JSON format, refusing injections, not using general
+knowledge. The Pydantic repair step kept the pipeline running (11 repairs, 0 crashes). But most
+of the bad out-of-corpus answers took the repair path: the first reply already ignored the rules.
+The "abstention rate" of 1.0 for the local model is misleading: it set `in_corpus: false` and then
+answered anyway. Read the answers, not only this flag.
+
+Recommendation: the local model is acceptable for a private, free FAQ on job sheets. Career-change
+advice and robustness to prompt injection need the stronger API model, or code-level guards that
+don't rely on the model following instructions (forced tool calls, output filters).
 
 ### v3 — review (files: `eval/runs/v3_openrouter/`)
 
