@@ -1,0 +1,80 @@
+"""One OpenAI-compatible client for both OpenRouter (API) and Ollama (local),
+plus a Tracker that records tokens, cost and latency of every call."""
+import time
+from dataclasses import dataclass, field
+from functools import lru_cache
+
+import requests
+from openai import OpenAI
+
+from rag.config import BACKENDS, DEFAULT_BACKEND
+
+
+@dataclass
+class Tracker:
+    """Accumulates usage over all LLM calls made to answer one question."""
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost_usd: float = 0.0
+    llm_calls: int = 0
+    llm_latency_s: float = 0.0
+    calls: list = field(default_factory=list)  # per-call details, for the trace
+
+
+@lru_cache
+def openrouter_prices() -> dict[str, tuple[float, float]]:
+    """Price per token (input, output) for every OpenRouter model. Used only if the
+    response does not already contain the cost. Public endpoint, no key needed."""
+    try:
+        data = requests.get("https://openrouter.ai/api/v1/models", timeout=20).json()["data"]
+        return {m["id"]: (float(m["pricing"]["prompt"]), float(m["pricing"]["completion"])) for m in data}
+    except Exception:
+        return {}
+
+
+class LLM:
+    def __init__(self, backend: str = DEFAULT_BACKEND, model: str | None = None):
+        cfg = BACKENDS[backend]
+        if backend == "openrouter" and not cfg["api_key"]:
+            raise RuntimeError("OPENROUTER_API_KEY is missing: copy .env.example to .env and fill it in.")
+        self.backend = backend
+        self.model = model or cfg["model"]
+        self.client = OpenAI(base_url=cfg["base_url"], api_key=cfg["api_key"], timeout=120)
+
+    def chat(self, messages: list[dict], tracker: Tracker, tools: list | None = None,
+             json_mode: bool = False, temperature: float = 0.0):
+        """Send one request and record its usage. Returns (message, finish_reason)."""
+        kwargs = {"model": self.model, "messages": messages, "temperature": temperature}
+        if tools:
+            kwargs["tools"] = tools
+        if json_mode:
+            kwargs["response_format"] = {"type": "json_object"}
+        if self.backend == "openrouter":
+            kwargs["extra_body"] = {"usage": {"include": True}}  # ask OpenRouter for the real cost
+
+        start = time.perf_counter()
+        response = self.client.chat.completions.create(**kwargs)
+        latency = time.perf_counter() - start
+
+        usage = response.usage
+        t_in = usage.prompt_tokens if usage else 0
+        t_out = usage.completion_tokens if usage else 0
+        cost = self._cost(usage, t_in, t_out)
+        tracker.tokens_in += t_in
+        tracker.tokens_out += t_out
+        tracker.cost_usd += cost
+        tracker.llm_calls += 1
+        tracker.llm_latency_s += latency
+        tracker.calls.append({"tokens_in": t_in, "tokens_out": t_out, "cost_usd": cost, "latency_s": round(latency, 3)})
+
+        choice = response.choices[0]
+        return choice.message, choice.finish_reason
+
+    def _cost(self, usage, t_in: int, t_out: int) -> float:
+        if self.backend == "ollama":
+            return 0.0  # local model: no API cost
+        reported = getattr(usage, "cost", None) if usage else None
+        if reported is not None:
+            return float(reported)
+        price_in, price_out = openrouter_prices().get(self.model, (0.0, 0.0))
+        return t_in * price_in + t_out * price_out

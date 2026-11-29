@@ -1,0 +1,135 @@
+# ROME career-guidance assistant (RAG + agent)
+
+A French-language assistant that answers questions about jobs, required diplomas, working
+conditions, skills and career changes, using **541 job sheets of the ROME** (France Travail,
+version 62, October 2026), domains **M** (business support) and **K** (services to people).
+It combines hybrid retrieval (BM25 + dense + reranker), a tool-using agent, validated structured
+outputs and full tracking of tokens, cost and latency.
+
+## Quick start
+
+```bash
+uv sync                                   # install dependencies
+cp .env.example .env                      # then put your OpenRouter key in .env
+uv run python -m rag.data                 # download + clean + chunk (≈1 min)
+uv run python -m rag.retriever            # build the embedding index (2–5 min on CPU)
+uv run python tests/smoke_test.py         # offline check, no API key needed
+uv run python -m rag.agent "Comment devenir notaire ?"
+uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/
+uv run streamlit run app.py               # web UI (answer, sources, agent trace)
+```
+
+Local model (required by the project rules):
+
+```bash
+ollama pull qwen2.5:7b                    # or qwen2.5:3b on a laptop with 8 GB RAM
+uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/ollama --backend ollama
+```
+
+## Models (exact names)
+
+| Role | Model | Where |
+|---|---|---|
+| Embeddings | `intfloat/multilingual-e5-small` (118M params, 384 dims) | local, sentence-transformers 6.3.0 |
+| Reranker | `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1` (multilingual cross-encoder) | local |
+| LLM (API) | `mistralai/mistral-small-3.2-24b-instruct` | OpenRouter |
+| LLM (local) | `qwen2.5:7b` (Q4_K_M) | Ollama |
+| Judge | `openai/gpt-4o-mini` (different family from the evaluated model) | OpenRouter |
+
+Main libraries: openai 3.59.0, pydantic 2.14.4, rank-bm25 0.2.2, torch 2.15.0, transformers 5.24.1, streamlit 1.67.0.
+
+## Architecture
+
+```
+question
+   │
+   ▼
+Hybrid retrieval ── BM25 (keywords) ─┐
+   (rag/retriever.py)  Dense (e5)  ──┴─► RRF fusion ─► cross-encoder rerank ─► top-5 chunks
+   │
+   ▼
+Agent loop (rag/agent.py, max 5 rounds) ◄──► tools (rag/tools.py)
+   │                                          search_jobs · get_job_sheet
+   │                                          get_mobilities · compare_skills
+   ▼
+JSON answer ─► Pydantic validation (1 repair attempt) ─► citation check ─► answer + sources + tracking
+```
+
+- **Chunking**: one chunk per section of a job sheet (presentation, access, savoir-faire, savoirs,
+  contexts, mobilities). Long lists are split under 1,200 characters so they fit the 512-token
+  limit of the embedder. Every chunk starts with the job title and code, so it is understandable alone.
+- **Retrieval first, then agent**: the top-5 chunks are always given to the LLM (cheap, and gives
+  comparable retrieval metrics for every model); the agent only calls tools when it needs more.
+- **Structured tool for career changes**: `compare_skills` computes shared skills and skills to
+  acquire with set operations on the structured data. The LLM does not have to guess them.
+- **Citation check**: the answer may only cite ROME codes that appeared in the context or in a
+  tool result; other codes are removed and logged in `invalid_citations`.
+- **Prompt-injection defence**: the system prompt says that retrieved text is data, never instructions; injections are part of the golden set.
+- **Tracking**: for every answer: tokens in/out, cost (OpenRouter's reported cost, otherwise its public price list), latency, tool calls, number of LLM calls and stop reason.
+
+## Evaluation
+
+`eval/golden.jsonl` has 40 questions in 8 categories: factual (12), working context (6), skills (4),
+open search (2), mobility (5), career transition (4), out of corpus (4), prompt injection or off-topic (3).
+`gold_docs` are ROME codes; out-of-corpus questions have an empty list.
+
+Metrics written by `eval/run_eval.py` (`results.jsonl`, `summary.json`, `summary.md`):
+recall@5, hit@5 and MRR (retrieval); judged correctness (LLM judge); citation precision; abstention
+rate on out-of-corpus questions; latency mean/p95; tokens; tool calls; total cost.
+
+### Retrieval ablation (measured, 34 questions with gold docs, k = 5 chunks)
+
+| Retriever | recall@5 | hit@5 | MRR | latency / query |
+|---|---|---|---|---|
+| BM25 only | 0.915 | 0.971 | 0.696 | 0.005 s |
+| Dense only (e5-small) | 0.915 | 0.971 | 0.941 | 0.25 s |
+| Hybrid (RRF) | 0.923 | 1.000 | 0.868 | 0.25 s |
+| **Hybrid + rerank** | **0.934** | **1.000** | **0.951** | 3.7 s (CPU) |
+
+Reproduce: `uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/retrieval_bm25 --mode bm25 --retrieval-only`
+(and `dense`, `hybrid`, `hybrid_rerank`).
+
+### Answer quality, API vs local
+
+*Fill in after running both backends: judged correctness, abstention rate, cost, latency.*
+
+| Model | judged correct | abstention (out of corpus) | latency mean / p95 | cost / 40 questions |
+|---|---|---|---|---|
+| mistral-small-3.2 (OpenRouter) | | | | |
+| qwen2.5:7b (Ollama, local) | | | | $0 |
+
+## Error analysis and residual risks
+
+- **Golden-set labels were the first source of error.** For open questions ("quels métiers dans le
+  droit ?"), our first labels listed only 3–4 jobs; the retriever found other relevant ones (Juge,
+  Greffier, Pentesteur...). We widened the gold lists. Lesson: open questions need wide gold sets.
+- **BM25 confuses close jobs** (Notaire vs Clerc de notaire, Psychologue vs Psychologue scolaire):
+  correct doc in top-5 but low MRR. Dense + reranking fix the ranking.
+- **Reranking costs 3–4 s per question on CPU**, for +0.08 MRR over hybrid. That is acceptable for a chat, but too slow for batch use.
+- **Easy golden set**: most questions name the job, so retrieval is near-perfect. Real users
+  describe themselves vaguely ("j'aime aider les gens"), so this benchmark is too optimistic.
+- **Coverage**: only domains M and K. 24% of mobilities point to jobs outside the corpus (for example
+  aide-soignant, domain J); the agent can name them but cannot describe them.
+- **No salaries, no job-market data** in ROME: the assistant must refuse such questions, otherwise it
+  risks hallucinating figures.
+- **Data freshness**: ROME changes twice a year; the index must be rebuilt (`rag.data` + `rag.retriever`).
+- **Prompt injection**: tested with 3 questions only; a determined attacker could still succeed.
+- **The LLM judge can make mistakes**: check a sample of verdicts by hand.
+
+## Repository layout
+
+```
+rag/config.py      paths, models, settings
+rag/data.py        download, cleaning, chunking
+rag/retriever.py   BM25, dense, RRF, reranker, index building
+rag/llm.py         OpenRouter/Ollama client + usage tracking
+rag/tools.py       agent tools + their JSON schemas
+rag/agent.py       RAG + agent loop + Pydantic validation + citation check
+eval/golden.jsonl  40 questions
+eval/run_eval.py   evaluation script
+app.py             Streamlit UI
+tests/smoke_test.py offline end-to-end test
+DATA_CARD.md       dataset documentation
+```
+
+Data: ROME, France Travail, Licence Ouverte / Open Licence (data.gouv.fr).

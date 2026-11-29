@@ -1,0 +1,15 @@
+[project]
+name = "rome-assistant"
+version = "1.0.0"
+description = "RAG + agent career-guidance assistant on the French ROME job repository"
+requires-python = ">=3.10,<3.14"
+dependencies = [
+    "numpy>=1.26",
+    "openai>=1.40",
+    "pydantic>=2.7",
+    "python-dotenv>=1.0",
+    "rank-bm25>=0.2.2",
+    "requests>=2.31",
+    "sentence-transformers>=3.0",
+    "streamlit>=1.36",
+]
