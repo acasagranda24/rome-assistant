@@ -6,17 +6,34 @@ version 62, October 2026), domains **M** (business support) and **K** (services 
 It combines hybrid retrieval (BM25 + dense + reranker), a tool-using agent, validated structured
 outputs and full tracking of tokens, cost and latency.
 
-## Quick start
+## Quick start — tester en 3 commandes
+
+The cleaned corpus (`data/processed/`) and the search index (`data/index/embeddings.npy`) are
+already in the repository, so nothing needs to be built. You only need [uv](https://docs.astral.sh/uv/)
+and an OpenRouter key.
 
 ```bash
-uv sync                                   # install dependencies
-cp .env.example .env                      # then put your OpenRouter key in .env
-uv run python -m rag.data                 # download + clean + chunk (≈1 min)
-uv run python -m rag.retriever            # build the embedding index (2–5 min on CPU)
+uv sync                                   # install dependencies (first time: a few minutes)
+cp .env.example .env                      # (Windows: copy .env.example .env) then put your key in .env
+uv run streamlit run app.py               # opens the web UI on http://localhost:8501
+```
+
+The first question takes ~20 s (the embedding model and the reranker are downloaded once from
+Hugging Face); the next ones are much faster.
+
+Other commands:
+
+```bash
 uv run python tests/smoke_test.py         # offline check, no API key needed
-uv run python -m rag.agent "Comment devenir notaire ?"
-uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/
-uv run streamlit run app.py               # web UI (answer, sources, agent trace)
+uv run python -m rag.agent "Comment devenir notaire ?"   # one question in the terminal
+uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/   # full evaluation
+```
+
+Rebuild the data from scratch (only if you change the cleaning or the chunking):
+
+```bash
+uv run python -m rag.data                 # download + clean + chunk (≈1 min)
+uv run python -m rag.retriever            # rebuild the embedding index (2–5 min on CPU)
 ```
 
 Local model (required by the project rules):
@@ -115,14 +132,6 @@ Reproduce: `uv run python eval/run_eval.py --questions eval/golden.jsonl --out e
 - **Data freshness**: ROME changes twice a year; the index must be rebuilt (`rag.data` + `rag.retriever`).
 - **Prompt injection**: tested with 3 questions only; a determined attacker could still succeed.
 - **The LLM judge can make mistakes**: check a sample of verdicts by hand.
-
-## Team workflow
-
-- One branch per task (`git checkout -b eval-ollama`), then a pull request to `main`; one teammate reviews it.
-- CI (GitHub Actions) runs on every pull request: compile check, no-secret check, corpus and index rebuild,
-  offline smoke test and retrieval-only evaluation. Merge only when it is green.
-- `.env` holds your OpenRouter key and is git-ignored: never commit it.
-- Code freeze: tag `v1.0` before Wednesday 2 December, 23:59 (`git tag v1.0 && git push --tags`).
 
 ## Repository layout
 
