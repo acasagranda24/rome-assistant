@@ -102,9 +102,20 @@ Metrics written by `eval/run_eval.py` (`results.jsonl`, `summary.json`, `summary
   `supported_by_sources` (groundedness);
 - citation precision; abstention on no-answer questions; latency mean/p95; tokens; tool calls; cost.
 
-Without an `OPENROUTER_API_KEY`, the assistant runs on Ollama and the judge is skipped. All the other
-metrics are still computed, so `uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/`
-always runs on a laptop.
+Without an `OPENROUTER_API_KEY`, the assistant runs on Ollama, and so does the judge (`llama3.1:8b`,
+another family than the default assistant `qwen2.5:7b`). If the judge model is not installed, the
+judge is skipped and every other metric is still computed. `uv run python eval/run_eval.py --questions
+eval/golden.jsonl --out eval/` therefore always runs on a laptop, with no key.
+
+The judge can be chosen: `--judge-backend ollama|openrouter --judge-model <name>`. The script warns
+if the judge and the assistant are from the same family. Is a local judge trustworthy? Re-score the
+same answers with both judges and measure how often they agree:
+
+```bash
+ollama pull llama3.1:8b
+uv run python eval/run_eval.py --rejudge eval/runs/v3_openrouter/results.jsonl --out eval/runs/v3_openrouter_judge_local --judge-backend ollama
+uv run python eval/judge_agreement.py eval/runs/v3_openrouter_judge2/results.jsonl eval/runs/v3_openrouter_judge_local/results.jsonl
+```
 
 ### Held-out results (v3 frozen)
 
@@ -312,6 +323,7 @@ rag/agent.py       RAG + agent loop + Pydantic validation + citation check
 eval/golden.jsonl  40 questions (dev set)
 eval/heldout.jsonl 16 questions (held-out set, never used for tuning)
 eval/run_eval.py   evaluation script
+eval/judge_agreement.py  agreement between two judges
 app.py             Streamlit UI
 tests/smoke_test.py offline end-to-end test
 DATA_CARD.md       dataset documentation

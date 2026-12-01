@@ -44,8 +44,11 @@ BACKENDS = {
 HAS_API_KEY = bool(BACKENDS["openrouter"]["api_key"])
 DEFAULT_BACKEND = os.getenv("LLM_BACKEND") or ("openrouter" if HAS_API_KEY else "ollama")
 
-# The judge must be a different model from the one being evaluated.
-JUDGE_MODEL = os.getenv("JUDGE_MODEL", "openai/gpt-4o-mini")
+# The judge must come from another model family than the assistant (avoids self-preference).
+# API judge by default when a key exists, otherwise a local judge through Ollama.
+JUDGE_BACKEND = os.getenv("JUDGE_BACKEND") or ("openrouter" if HAS_API_KEY else "ollama")
+JUDGE_MODELS = {"openrouter": "openai/gpt-4o-mini", "ollama": "llama3.1:8b"}
+JUDGE_MODEL = os.getenv("JUDGE_MODEL") or JUDGE_MODELS[JUDGE_BACKEND]
 
 # --- Retrieval / agent settings -------------------------------------------------
 TOP_K = 5            # chunks given to the LLM

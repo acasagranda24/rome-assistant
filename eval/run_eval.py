@@ -8,6 +8,7 @@ uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/oll
 import argparse
 import json
 import math
+import re
 import statistics
 import sys
 import time
@@ -19,7 +20,7 @@ from pydantic import BaseModel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # make `rag` importable
 
-from rag.config import HAS_API_KEY, JUDGE_MODEL, TOP_K  # noqa: E402
+from rag.config import JUDGE_BACKEND, JUDGE_MODEL, JUDGE_MODELS, TOP_K  # noqa: E402
 from rag.llm import LLM, Tracker  # noqa: E402
 from rag.retriever import Retriever, doc_ids, load_chunks  # noqa: E402
 
@@ -98,15 +99,48 @@ def judge(llm: LLM, q: dict, answer: str, sources: str) -> dict:
     prompt = (JUDGE_PROMPT.replace("{category}", q.get("category", ""))
               .replace("{question}", q["question"]).replace("{reference}", q["answer"])
               .replace("{sources}", sources or "(aucune)").replace("{answer}", answer))
+    error = None
+    for _ in range(2):  # small local judges sometimes break the JSON: one retry
+        try:
+            msg, _ = llm.chat([{"role": "user", "content": prompt}], tracker, json_mode=True)
+            v = parse_verdict(msg.content)
+            return {"verdict": v.correct, "correct": v.correct == "yes", "score": SCORE[v.correct],
+                    "supported": v.supported_by_sources, "reason": v.reason,
+                    "judge_cost_usd": round(tracker.cost_usd, 6)}
+        except Exception as e:
+            error = e
+    return {"verdict": None, "correct": None, "score": None, "supported": None,
+            "reason": f"judge error: {error}", "judge_cost_usd": round(tracker.cost_usd, 6)}
+
+
+def parse_verdict(text: str) -> Verdict:
+    """Take the JSON object out of the reply and tolerate 'Yes' / 'Partially' capitalisation."""
+    data = json.loads(re.search(r"\{.*\}", text or "", re.DOTALL).group(0))
+    data["correct"] = str(data.get("correct", "")).strip().lower()
+    return Verdict.model_validate(data)
+
+
+FAMILIES = ["qwen", "mistral", "ministral", "llama", "gpt", "openai", "gemini", "gemma", "deepseek", "phi"]
+
+
+def family(model: str) -> str:
+    """Rough model family from its name, e.g. 'qwen2.5:7b' -> 'qwen', 'mistralai/...' -> 'mistral'."""
+    name = model.lower().split("/")[-1]
+    fam = next((f for f in FAMILIES if name.startswith(f)), name.split(":")[0])
+    return {"ministral": "mistral", "openai": "gpt"}.get(fam, fam)
+
+
+def make_judge(backend: str, model: str | None, assistant_model: str | None) -> LLM | None:
+    """Build the judge, or return None (with a message) if it cannot run."""
+    model = model or (JUDGE_MODEL if backend == JUDGE_BACKEND else JUDGE_MODELS[backend])
+    if assistant_model and family(model) == family(assistant_model.split(":", 1)[-1]):
+        print(f"WARNING: judge {model} and assistant {assistant_model} are from the same family "
+              "(self-preference bias): pick another --judge-model.")
     try:
-        msg, _ = llm.chat([{"role": "user", "content": prompt}], tracker, json_mode=True)
-        v = Verdict.model_validate_json(msg.content)
-        return {"verdict": v.correct, "correct": v.correct == "yes", "score": SCORE[v.correct],
-                "supported": v.supported_by_sources, "reason": v.reason,
-                "judge_cost_usd": round(tracker.cost_usd, 6)}
-    except Exception as e:
-        return {"verdict": None, "correct": None, "score": None, "supported": None,
-                "reason": f"judge error: {e}", "judge_cost_usd": round(tracker.cost_usd, 6)}
+        return LLM(backend, model)
+    except RuntimeError as e:  # no API key, Ollama down, model not pulled
+        print(f"LLM judge skipped: {e}")
+        return None
 
 
 def mean(values) -> float | None:
@@ -157,12 +191,15 @@ def write_markdown(summary: dict, path: Path, config: dict) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def rejudge(old_path: str, questions: list[dict], out: Path) -> None:
+def rejudge(old_path: str, questions: list[dict], out: Path, judge_backend: str, judge_model: str | None) -> None:
     """Re-score old answers: same answers, current golden set and judge prompt.
     Separates 'better evaluation' from 'better assistant' in the before/after comparison."""
     by_id = {q["id"]: q for q in questions}
     chunk_by_id = {c["chunk_id"]: c for c in load_chunks()}
-    judge_llm = LLM("openrouter", JUDGE_MODEL)
+    first = json.loads(open(old_path, encoding="utf-8").readline())
+    judge_llm = make_judge(judge_backend, judge_model, first.get("model"))
+    if judge_llm is None:
+        return
     rows = []
     with (out / "results.jsonl").open("w", encoding="utf-8") as fh:
         for line in open(old_path, encoding="utf-8"):
@@ -180,7 +217,8 @@ def rejudge(old_path: str, questions: list[dict], out: Path) -> None:
             rows.append(row)
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
             print(f"{row["id"]} verdict={row["verdict"]} supported={row["supported"]}")
-    config = {"rejudged_from": old_path, "model": rows[0].get("model") if rows else None, "judge": JUDGE_MODEL}
+    config = {"rejudged_from": old_path, "model": rows[0].get("model") if rows else None,
+              "judge": f"{judge_llm.backend}:{judge_llm.model}"}
     summary = {"config": config, **summarize(rows)}
     (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     write_markdown(summary, out / "summary.md", config)
@@ -199,6 +237,10 @@ def main() -> None:
     parser.add_argument("--mode", default="hybrid_rerank", choices=["bm25", "dense", "hybrid", "hybrid_rerank"])
     parser.add_argument("--retrieval-only", action="store_true", help="no LLM: only retrieval metrics (fast, free)")
     parser.add_argument("--no-judge", action="store_true")
+    parser.add_argument("--judge-backend", default=JUDGE_BACKEND, choices=["openrouter", "ollama"],
+                        help="where the LLM judge runs (default: API if a key exists, else local)")
+    parser.add_argument("--judge-model", default=None,
+                        help=f"judge model (default: {JUDGE_MODELS}); must be another family than the assistant")
     parser.add_argument("--limit", type=int, default=None, help="only the first N questions")
     parser.add_argument("--rejudge", default=None, metavar="OLD_RESULTS",
                         help="re-score the answers stored in a previous results.jsonl with the current golden "
@@ -211,7 +253,7 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     if args.rejudge:
-        rejudge(args.rejudge, questions, out)
+        rejudge(args.rejudge, questions, out, args.judge_backend, args.judge_model)
         return
 
     if args.retrieval_only:
@@ -222,11 +264,7 @@ def main() -> None:
         retriever = assistant.retriever
     judge_llm = None
     if not (args.retrieval_only or args.no_judge):
-        if HAS_API_KEY:
-            judge_llm = LLM("openrouter", JUDGE_MODEL)
-        else:  # the judge needs an API model; everything else still runs locally
-            print("No OPENROUTER_API_KEY: answers are generated locally, the LLM judge is skipped "
-                  "(retrieval, citation, cost and latency metrics are still computed).")
+        judge_llm = make_judge(args.judge_backend, args.judge_model, f"{assistant.llm.backend}:{assistant.llm.model}")
 
     chunk_by_id = {c["chunk_id"]: c for c in retriever.chunks}
     rows = []
@@ -257,7 +295,7 @@ def main() -> None:
                   f"latency={row.get('latency_s')}s {row.get('error', '')}")
 
     config = {"mode": args.mode, "retrieval_only": args.retrieval_only,
-              "model": rows[0].get("model") if rows else None, "judge": JUDGE_MODEL if judge_llm else None}
+              "model": rows[0].get("model") if rows else None, "judge": f"{judge_llm.backend}:{judge_llm.model}" if judge_llm else None}
     summary = {"config": config, **summarize(rows)}
     (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     write_markdown(summary, out / "summary.md", config)
