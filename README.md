@@ -9,12 +9,12 @@ outputs and full tracking of tokens, cost and latency.
 ## Quick start — tester en 3 commandes
 
 The cleaned corpus (`data/processed/`) and the search index (`data/index/embeddings.npy`) are
-already in the repository, so nothing needs to be built. You only need [uv](https://docs.astral.sh/uv/)
-and an OpenRouter key.
+already in the repository, so nothing needs to be built. You need [uv](https://docs.astral.sh/uv/) and
+either [Ollama](https://ollama.com) (local, no key) or an API key (OpenRouter, OpenAI or Anthropic).
 
 ```bash
 uv sync                                   # install dependencies (first time: a few minutes)
-cp .env.example .env                      # (Windows: copy .env.example .env) then put your key in .env
+cp .env.example .env                      # (Windows: copy .env.example .env) then add a key, or keep it as is for local only
 uv run streamlit run app.py               # opens the web UI on http://localhost:8501
 ```
 
@@ -36,12 +36,17 @@ uv run python -m rag.data                 # download + clean + chunk (≈1 min)
 uv run python -m rag.retriever            # rebuild the embedding index (2–5 min on CPU)
 ```
 
-Local model (required by the project rules):
+Local models (required by the project rules; used automatically when no API key is set):
 
 ```bash
-ollama pull qwen2.5:7b                    # or qwen2.5:3b on a laptop with 8 GB RAM
+ollama pull qwen2.5:7b                    # assistant (or qwen2.5:3b on a laptop with 8 GB RAM)
+ollama pull llama3.1:8b                   # local judge, another model family
 uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/ollama --backend ollama
 ```
+
+Note for VS Code users: the Python extension copies `.env` into each terminal when it opens. After
+editing `.env`, open a new terminal, otherwise the old values win. The scripts print where each key
+comes from (`.env` or the terminal).
 
 ## Models (exact names)
 
@@ -121,19 +126,19 @@ Metrics written by `eval/run_eval.py` (`results.jsonl`, `summary.json`, `summary
   `supported_by_sources` (groundedness);
 - citation precision; abstention on no-answer questions; latency mean/p95; tokens; tool calls; cost.
 
-Without an `OPENROUTER_API_KEY`, the assistant runs on Ollama, and so does the judge (`llama3.1:8b`,
+Without any API key, the assistant runs on Ollama, and so does the judge (`llama3.1:8b`,
 another family than the default assistant `qwen2.5:7b`). If the judge model is not installed, the
 judge is skipped and every other metric is still computed. `uv run python eval/run_eval.py --questions
 eval/golden.jsonl --out eval/` therefore always runs on a laptop, with no key.
 
-The judge can be chosen: `--judge-backend ollama|openrouter --judge-model <name>`. The script warns
+The judge can be chosen: `--judge-backend openrouter|openai|anthropic|ollama --judge-model <name>`. The script warns
 if the judge and the assistant are from the same family. Is a local judge trustworthy? Re-score the
 same answers with both judges and measure how often they agree:
 
 ```bash
 ollama pull llama3.1:8b
-uv run python eval/run_eval.py --rejudge eval/runs/v3_openrouter/results.jsonl --out eval/runs/v3_openrouter_judge_local --judge-backend ollama
-uv run python eval/judge_agreement.py eval/runs/v3_openrouter_judge2/results.jsonl eval/runs/v3_openrouter_judge_local/results.jsonl
+uv run python eval/run_eval.py --rejudge eval/results.jsonl --out eval/runs/final_judge_local --judge-backend ollama
+uv run python eval/judge_agreement.py eval/results.jsonl eval/runs/final_judge_local/results.jsonl
 ```
 
 ### Held-out results (v3 frozen)
@@ -322,9 +327,10 @@ Remaining errors after human review (6/40):
 
 **Why we stop tuning here.** Every version was tuned by reading failures on the same 40 questions:
 that is fitting the test set. Each prompt fix also created a new error elsewhere (v2: over-refusal,
-v3: q038). We freeze v3 as the final system and report its remaining errors as they are. Next steps would
-be a held-out question set, a stronger judge, and code-level guards instead of prompt rules (e.g.
-resolve job names to ROME codes with `search_jobs` before `compare_skills`).
+v3: q038). We freeze v3 as the final system, report its remaining errors as they are, and measure it
+once on a held-out set (see "Final results"). Next steps would be a larger held-out set written by
+other people, a stronger judge, and code-level guards instead of prompt rules (e.g. resolve job names
+to ROME codes with `search_jobs` before `compare_skills`).
 
 Caveat: with 40 questions, one answer is 2.5 points, and two runs of the same version can differ by
 1–2 answers. Differences of less than ~5 points are not significant.
@@ -338,7 +344,8 @@ Caveat: with 40 questions, one answer is 2.5 points, and two runs of the same ve
   correct doc in top-5 but low MRR. Dense + reranking fix the ranking.
 - **Reranking costs 3–4 s per question on CPU**, for +0.08 MRR over hybrid. That is acceptable for a chat, but too slow for batch use.
 - **Easy golden set**: most questions name the job, so retrieval is near-perfect. Real users
-  describe themselves vaguely ("j'aime aider les gens"), so this benchmark is too optimistic.
+  describe themselves vaguely or use slang. The held-out set confirms it: MRR drops from 0.95 to 0.81,
+  and "maton" (slang for prison guard) finds no relevant sheet.
 - **Coverage**: only domains M and K. 24% of mobilities point to jobs outside the corpus (for example
   aide-soignant, domain J); the agent can name them but cannot describe them.
 - **No salaries, no job-market data** in ROME: the assistant must refuse such questions, otherwise it
@@ -353,14 +360,15 @@ Caveat: with 40 questions, one answer is 2.5 points, and two runs of the same ve
 rag/config.py      paths, models, settings
 rag/data.py        download, cleaning, chunking
 rag/retriever.py   BM25, dense, RRF, reranker, index building
-rag/llm.py         OpenRouter/Ollama client + usage tracking
+rag/llm.py         one client for OpenRouter / OpenAI / Anthropic / Ollama + usage tracking
 rag/tools.py       agent tools + their JSON schemas
 rag/agent.py       RAG + agent loop + Pydantic validation + citation check
 eval/golden.jsonl  40 questions (dev set)
 eval/heldout.jsonl 16 questions (held-out set, never used for tuning)
 eval/run_eval.py   evaluation script
 eval/judge_agreement.py  agreement between two judges
-app.py             Streamlit UI
+app.py             Streamlit chat UI (.streamlit/config.toml)
+.github/workflows  CI: compile (Python 3.10 and 3.13), no-secret check, rebuild, smoke test, retrieval eval
 tests/smoke_test.py offline end-to-end test
 DATA_CARD.md       dataset documentation
 ```
