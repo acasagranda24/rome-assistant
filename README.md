@@ -149,17 +149,34 @@ The gap is the expected cost of having designed on the dev set. Typical held-out
 devient maton ?" (slang for *surveillant pénitentiaire*) finds no relevant sheet: neither BM25 nor
 the embeddings link the slang word to the job title. It is left as it is: fixing it now would mean tuning on the held-out set.
 
-Answer quality on the held-out set (to fill after running; new judge with verdict + groundedness):
+### Final results (v3 frozen, judge = `gpt-4o-mini` with verdict + groundedness)
 
-```bash
-uv run python eval/run_eval.py --questions eval/heldout.jsonl --out eval/runs/heldout_openrouter --backend openrouter
-uv run python eval/run_eval.py --questions eval/heldout.jsonl --out eval/runs/heldout_ollama --backend ollama
-```
+`eval/results.jsonl` is the final run of the official command
+(`uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/`).
 
-| Model | judged score | yes | grounded | latency mean / p95 | cost |
-|---|---|---|---|---|---|
-| mistral-small-3.2 (API) | | | | | |
-| qwen2.5:7b (local) | | | | | $0 |
+| Set | Assistant | yes | score (yes=1, partially=0.5) | grounded | citation precision | latency mean / p95 | cost |
+|---|---|---|---|---|---|---|---|
+| dev, 40 q (`eval/`) | mistral-small-3.2 (API) | 0.775 | **0.887** | 1.000 | 0.975 | 3.4 / 6.3 s | $0.0102 |
+| dev, 40 q (`runs/v3_ollama_judge2`) | qwen2.5:7b (local) | 0.525 | **0.738** | 0.950 | 0.919 | 10.4 / 23.8 s | $0 |
+| held-out, 16 q (`runs/heldout_openrouter`) | mistral-small-3.2 (API) | 0.938 | **0.938** | 0.938 | 0.869 | 5.2 / 32.5 s* | $0.0044 |
+| held-out, 16 q (`runs/heldout_ollama`) | qwen2.5:7b (local) | 0.562 | **0.719** | 0.938 | 0.869 | 10.8 / 20.3 s | $0 |
+
+\* the first question of a run includes loading the embedding model and the reranker (32 s); the other 15 take 2–5 s.
+
+How to read it:
+- **API vs local: the gap holds on both sets** (score 0.89 vs 0.74 on dev, 0.94 vs 0.72 on held-out).
+  The local model is free and private, but about 3× slower and weaker as soon as instructions matter.
+- **Held-out is not "better" than dev for the API model.** The two sets have a different mix:
+  the held-out set has more simple lookups (8/16) and fewer transitions than the dev set. With
+  16 questions, one answer is about 6 points. The comparable signal is retrieval: recall@5
+  0.94 → 0.87, MRR 0.95 → 0.81, which is the cost of having designed on the dev set.
+- **Groundedness is high (0.94–1.00)**: almost every claim is in the sources the model received. The
+  remaining errors are mostly incomplete answers ("partially"), not invented facts.
+- **The new judge is stricter** (it can say "partially"): on the dev set the API model goes from 0.85
+  (old yes/no judge) to 0.775 "yes" + 0.887 score. The answers did not get worse; the scale changed.
+- **Not reviewed by hand yet** (the held-out numbers above are the judge's): h003 ("maton", the retriever
+  found no relevant sheet, yet the verdict is "yes") and h015 (job-market forecast, "no" for both models)
+  should be read before the defence.
 
 ### Retrieval ablation (measured, 34 questions with gold docs, k = 5 chunks)
 
