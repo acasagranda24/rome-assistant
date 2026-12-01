@@ -6,7 +6,7 @@ import requests
 import streamlit as st
 
 from rag.agent import Assistant
-from rag.config import AVAILABLE_APIS, BACKENDS, DEFAULT_BACKEND
+from rag.config import AVAILABLE_APIS, BACKENDS, DEFAULT_BACKEND, key_source
 from rag.tools import fiches
 
 st.set_page_config(page_title="Orientation ROME", page_icon="🧭", layout="centered")
@@ -60,7 +60,7 @@ with st.sidebar:
             st.warning("Ollama ne répond pas : lancez l'application Ollama.")
     else:
         model = BACKENDS[backend]["model"]
-        st.caption(f"`{model}`")
+        st.caption(f"`{model}` · clé : {key_source(backend)}")
 
     with st.expander("Réglages avancés"):
         mode = st.selectbox("Recherche", ["hybrid_rerank", "hybrid", "dense", "bm25"],

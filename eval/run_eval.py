@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # make `rag` importable
 
-from rag.config import AVAILABLE_APIS, JUDGE_BACKEND, JUDGE_MODEL, JUDGE_MODELS, TOP_K  # noqa: E402
+from rag.config import AVAILABLE_APIS, JUDGE_BACKEND, JUDGE_MODEL, JUDGE_MODELS, TOP_K, key_source  # noqa: E402
 from rag.llm import LLM, Tracker  # noqa: E402
 from rag.retriever import Retriever, doc_ids, load_chunks  # noqa: E402
 
@@ -145,7 +145,7 @@ def make_judge(backend: str | None, model: str | None, assistant_model: str | No
                   "(self-preference bias): pick another --judge-model.")
         try:
             judge_llm = LLM(b, m)
-            print(f"LLM judge: {b}:{m}")
+            print(f"LLM judge: {b}:{m} ({key_source(b)})")
             return judge_llm
         except RuntimeError as e:  # no API key, Ollama down, model not pulled
             print(f"Judge {b}:{m} unavailable: {e}")
@@ -273,6 +273,7 @@ def main() -> None:
     else:
         from rag.agent import Assistant
         assistant = Assistant(backend=args.backend, model=args.model, mode=args.mode)
+        print(f"Assistant: {assistant.llm.backend}:{assistant.llm.model} ({key_source(assistant.llm.backend)})")
         retriever = assistant.retriever
     judge_llm = None
     if not (args.retrieval_only or args.no_judge):

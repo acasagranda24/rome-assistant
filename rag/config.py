@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 # --- Paths -------------------------------------------------------------------
 ROOT = Path(__file__).resolve().parent.parent
@@ -22,6 +22,7 @@ DOMAINS = ["M", "K"]
 ROME_ZIP_URL = "https://api.francetravail.fr/api-nomenclatureemploi/v1/open-data/json"
 
 # --- Models --------------------------------------------------------------------
+_DOTENV = dotenv_values(ROOT / ".env")  # what the .env file itself contains
 load_dotenv(ROOT / ".env")
 
 EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
@@ -57,6 +58,15 @@ BACKENDS = {
     },
 }
 API_BACKENDS = ["openrouter", "openai", "anthropic"]  # order of preference
+KEY_NAMES = {"openrouter": "OPENROUTER_API_KEY", "openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
+
+
+def key_source(backend: str) -> str:
+    """Where a key comes from: the .env file, or a variable already exported in the terminal."""
+    name = KEY_NAMES.get(backend)
+    if not name:
+        return "no key needed"
+    return f"{name} from .env" if _DOTENV.get(name) == os.getenv(name) else f"{name} from the terminal environment"
 AVAILABLE_APIS = [b for b in API_BACKENDS if BACKENDS[b]["api_key"]]
 HAS_API_KEY = bool(AVAILABLE_APIS)
 
