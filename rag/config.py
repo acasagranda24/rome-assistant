@@ -41,7 +41,7 @@ BACKENDS = {
     },
 }
 # Local first: without an OpenRouter key, everything runs on Ollama.
-HAS_API_KEY = bool(BACKENDS["openrouter"]["api_key"])
+HAS_API_KEY = BACKENDS["openrouter"]["api_key"] not in ("", "sk-or-...")  # "sk-or-..." = untouched .env.example
 DEFAULT_BACKEND = os.getenv("LLM_BACKEND") or ("openrouter" if HAS_API_KEY else "ollama")
 
 # The judge must come from another model family than the assistant (avoids self-preference).
