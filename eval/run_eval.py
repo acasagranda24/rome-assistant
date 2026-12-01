@@ -226,7 +226,7 @@ def rejudge(old_path: str, questions: list[dict], out: Path, judge_backend: str,
             row.update(judge(judge_llm, q, row["answer"], sources_text(row, chunk_by_id)))
             rows.append(row)
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-            print(f"{row["id"]} verdict={row["verdict"]} supported={row["supported"]}")
+            print(f"{row['id']} verdict={row['verdict']} supported={row['supported']}")
     config = {"rejudged_from": old_path, "model": rows[0].get("model") if rows else None,
               "judge": f"{judge_llm.backend}:{judge_llm.model}"}
     summary = {"config": config, **summarize(rows)}

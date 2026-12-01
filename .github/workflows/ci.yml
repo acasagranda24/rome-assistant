@@ -23,8 +23,10 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
-      - name: Check that every file compiles
-        run: uv run python -m py_compile app.py rag/*.py eval/run_eval.py tests/smoke_test.py
+      - name: Check that every file compiles (Python 3.13 and 3.10, the oldest supported)
+        run: |
+          uv run python -m py_compile app.py rag/*.py eval/*.py tests/*.py
+          uv run --no-project --python 3.10 python -m py_compile app.py rag/*.py eval/*.py tests/*.py
 
       - name: Check that no API key was committed
         run: |
