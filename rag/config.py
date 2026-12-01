@@ -72,6 +72,10 @@ HAS_API_KEY = bool(AVAILABLE_APIS)
 
 # The first API whose key is in .env, otherwise the local model (local first).
 DEFAULT_BACKEND = os.getenv("LLM_BACKEND") or (AVAILABLE_APIS[0] if AVAILABLE_APIS else "ollama")
+if DEFAULT_BACKEND in API_BACKENDS and DEFAULT_BACKEND not in AVAILABLE_APIS:
+    # LLM_BACKEND asks for an API whose key is missing: run locally instead of crashing.
+    print(f"WARNING: LLM_BACKEND={DEFAULT_BACKEND} but {KEY_NAMES[DEFAULT_BACKEND]} is missing: using Ollama.")
+    DEFAULT_BACKEND = "ollama"
 
 # The judge must come from another model family than the assistant (avoids self-preference).
 # By default eval/run_eval.py takes the first available judge of another family, in this order.

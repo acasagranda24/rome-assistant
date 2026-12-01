@@ -49,7 +49,8 @@ class LLM:
     def __init__(self, backend: str = DEFAULT_BACKEND, model: str | None = None):
         cfg = BACKENDS[backend]
         if backend != "ollama" and not cfg["api_key"]:
-            raise RuntimeError(f"{backend.upper()}_API_KEY is missing in .env (see .env.example).")
+            raise RuntimeError(f"{backend.upper()}_API_KEY is missing (in .env or in the terminal): "
+                               f"add it, or use --backend ollama.")
         self.backend = backend
         self.model = model or cfg["model"]
         if backend == "ollama":
