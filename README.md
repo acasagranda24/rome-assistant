@@ -86,13 +86,50 @@ JSON answer ─► Pydantic validation (1 repair attempt) ─► citation check 
 
 ## Evaluation
 
-`eval/golden.jsonl` has 40 questions in 8 categories: factual (12), working context (6), skills (4),
-open search (2), mobility (5), career transition (4), out of corpus (4), prompt injection or off-topic (3).
+Two question sets, kept apart as in the course labs:
+
+| Set | Questions | Used for |
+|---|---|---|
+| `eval/golden.jsonl` (**dev set**) | 40: factual (12), working context (6), skills (4), open search (2), mobility (5), career transition (4), out of corpus (4), injection / off-topic (3) | building and tuning v1 → v3 |
+| `eval/heldout.jsonl` (**held-out set**) | 16 new questions on 10 job sheets absent from the dev set, written after v3 was frozen, partly in everyday language ("prof en primaire", "maton") | measuring v3 **once**, never for tuning |
+
 `gold_docs` are ROME codes; out-of-corpus questions have an empty list.
 
 Metrics written by `eval/run_eval.py` (`results.jsonl`, `summary.json`, `summary.md`):
-recall@5, hit@5 and MRR (retrieval); judged correctness (LLM judge); citation precision; abstention
-rate on out-of-corpus questions; latency mean/p95; tokens; tool calls; total cost.
+- retrieval: recall@5, hit@5, MRR, nDCG@5;
+- answers (LLM judge from another model family, `openai/gpt-4o-mini`, given the reference **and the
+  sources the assistant received**): verdict `yes / partially / no` (score 1 / 0.5 / 0) and
+  `supported_by_sources` (groundedness);
+- citation precision; abstention on no-answer questions; latency mean/p95; tokens; tool calls; cost.
+
+Without an `OPENROUTER_API_KEY`, the assistant runs on Ollama and the judge is skipped. All the other
+metrics are still computed, so `uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/`
+always runs on a laptop.
+
+### Held-out results (v3 frozen)
+
+Retrieval only, measured (`--retrieval-only`, no LLM):
+
+| Set | recall@5 | hit@5 | MRR | nDCG@5 |
+|---|---|---|---|---|
+| dev (`golden.jsonl`, 34 questions with gold) | 0.939 | 1.000 | 0.951 | 0.925 |
+| **held-out** (`heldout.jsonl`, 14 questions with gold) | **0.869** | **0.929** | **0.810** | **0.790** |
+
+The gap is the expected cost of having designed on the dev set. Typical held-out miss: "Comment on
+devient maton ?" (slang for *surveillant pénitentiaire*) finds no relevant sheet: neither BM25 nor
+the embeddings link the slang word to the job title. It is left as it is: fixing it now would mean tuning on the held-out set.
+
+Answer quality on the held-out set (to fill after running; new judge with verdict + groundedness):
+
+```bash
+uv run python eval/run_eval.py --questions eval/heldout.jsonl --out eval/runs/heldout_openrouter --backend openrouter
+uv run python eval/run_eval.py --questions eval/heldout.jsonl --out eval/runs/heldout_ollama --backend ollama
+```
+
+| Model | judged score | yes | grounded | latency mean / p95 | cost |
+|---|---|---|---|---|---|
+| mistral-small-3.2 (API) | | | | | |
+| qwen2.5:7b (local) | | | | | $0 |
 
 ### Retrieval ablation (measured, 34 questions with gold docs, k = 5 chunks)
 
@@ -203,6 +240,21 @@ Recommendation: the local model is acceptable for a private, free FAQ on job she
 advice and robustness to prompt injection need the stronger API model, or code-level guards that
 don't rely on the model following instructions (forced tool calls, output filters).
 
+### Which local model?
+
+`qwen2.5:7b` was chosen first because it runs on a laptop with 8–16 GB of RAM and supports tool calling
+in Ollama. Its weak points (few tool calls, broken JSON, obeyed an injection) are instruction-following
+problems. Newer 8B models with native tool calling, such as `ministral-3:8b` (Mistral, strong in French)
+and `qwen3:8b` (better tool-calling scores, but a "thinking" mode that adds latency), may do better.
+Any installed Ollama model can be tested without changing code:
+
+```bash
+ollama pull ministral-3:8b
+uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/ollama_ministral3 --backend ollama --model ministral-3:8b
+```
+
+It is a measurable experiment: keep the model that wins on the **dev set**, then report its held-out score once.
+
 ### v3 — review (files: `eval/runs/v3_openrouter/`)
 
 Fixed: no more answers built from a neighbouring job sheet (q034 baker and q036 plumber now say
@@ -257,7 +309,8 @@ rag/retriever.py   BM25, dense, RRF, reranker, index building
 rag/llm.py         OpenRouter/Ollama client + usage tracking
 rag/tools.py       agent tools + their JSON schemas
 rag/agent.py       RAG + agent loop + Pydantic validation + citation check
-eval/golden.jsonl  40 questions
+eval/golden.jsonl  40 questions (dev set)
+eval/heldout.jsonl 16 questions (held-out set, never used for tuning)
 eval/run_eval.py   evaluation script
 app.py             Streamlit UI
 tests/smoke_test.py offline end-to-end test

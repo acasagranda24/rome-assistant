@@ -40,7 +40,9 @@ BACKENDS = {
         "model": os.getenv("OLLAMA_MODEL", "qwen2.5:7b"),
     },
 }
-DEFAULT_BACKEND = os.getenv("LLM_BACKEND", "openrouter")
+# Local first: without an OpenRouter key, everything runs on Ollama.
+HAS_API_KEY = bool(BACKENDS["openrouter"]["api_key"])
+DEFAULT_BACKEND = os.getenv("LLM_BACKEND") or ("openrouter" if HAS_API_KEY else "ollama")
 
 # The judge must be a different model from the one being evaluated.
 JUDGE_MODEL = os.getenv("JUDGE_MODEL", "openai/gpt-4o-mini")

@@ -113,7 +113,7 @@ class Assistant:
                 if tc.function.name == "search_jobs":
                     retrieved += [r["code"] for r in result.get("results", []) if r["code"] not in retrieved]
                 tool_calls.append({"name": tc.function.name, "arguments": tc.function.arguments,
-                                   "result_preview": json.dumps(result, ensure_ascii=False)[:300]})
+                                   "result_preview": json.dumps(result, ensure_ascii=False)[:2000]})
                 messages.append({"role": "tool", "tool_call_id": tc.id,
                                  "content": json.dumps(result, ensure_ascii=False)})
         if content is None:  # too many tool rounds: force an answer without tools

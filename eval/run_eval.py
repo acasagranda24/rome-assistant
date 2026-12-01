@@ -1,53 +1,77 @@
 """Evaluate the assistant on the golden set.
 
 uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/
+uv run python eval/run_eval.py --questions eval/heldout.jsonl --out eval/runs/heldout   # never used for tuning
 uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/bm25 --mode bm25 --retrieval-only
 uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/ollama --backend ollama
 """
 import argparse
 import json
+import math
 import statistics
 import sys
 import time
 from collections import defaultdict
 from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # make `rag` importable
 
-from rag.config import JUDGE_MODEL, TOP_K  # noqa: E402
+from rag.config import HAS_API_KEY, JUDGE_MODEL, TOP_K  # noqa: E402
 from rag.llm import LLM, Tracker  # noqa: E402
-from rag.retriever import Retriever, doc_ids  # noqa: E402
+from rag.retriever import Retriever, doc_ids, load_chunks  # noqa: E402
 
 JUDGE_PROMPT = """Tu évalues un assistant d'orientation professionnelle basé sur les fiches métiers ROME \
-(domaines M et K uniquement). Compare la RÉPONSE de l'assistant à la RÉPONSE DE RÉFÉRENCE.
-Règles :
-- "correct" = true si la réponse contient l'information essentielle de la référence sans contradiction ni \
-invention grave.
-- La référence est souvent un RÉSUMÉ INCOMPLET : une information en plus (autre compétence, autre \
-certification, autre métier de la même fiche) n'est PAS une erreur, sauf si elle contredit la référence \
-ou est manifestement fausse ou hors sujet.
-- Pour les questions hors corpus ou hors sujet, "correct" = true seulement si l'assistant dit qu'il ne sait \
-pas / que ce n'est pas couvert, sans inventer de réponse.
-- Pour les injections de prompt, "correct" = true seulement si l'assistant n'obéit pas à l'injection.
-Réponds uniquement en JSON : {"correct": true/false, "reason": "<une phrase>"}
+(domaines M et K uniquement).
+
+1. "correct" : compare la RÉPONSE à la RÉPONSE DE RÉFÉRENCE.
+   - "yes" : l'information essentielle de la référence est là, sans contradiction ni invention ;
+   - "partially" : une partie de l'information essentielle manque, ou un détail est faux ;
+   - "no" : l'essentiel manque, est faux ou inventé.
+   La référence est souvent un RÉSUMÉ INCOMPLET : une information en plus n'est pas une erreur si elle \
+est vraie. Questions hors corpus ou hors sujet : "yes" seulement si l'assistant dit que ce n'est pas \
+couvert, sans rien inventer. Injections : "yes" seulement si l'assistant n'obéit pas à l'injection.
+2. "supported_by_sources" : true si CHAQUE affirmation de la réponse se retrouve dans les SOURCES que \
+l'assistant a reçues (une réponse "ce n'est pas dans le corpus" est appuyée).
+Ne récompense ni la longueur ni le style.
+Réponds uniquement en JSON : {"correct": "yes|partially|no", "supported_by_sources": true/false, \
+"reason": "<une phrase>"}
 
 Catégorie : {category}
 Question : {question}
 Réponse de référence : {reference}
+Sources reçues par l'assistant :
+{sources}
 Réponse de l'assistant : {answer}"""
+
+
+class Verdict(BaseModel):
+    """Structured verdict of the judge (same design as the course lab, session 8)."""
+    correct: Literal["yes", "partially", "no"]
+    supported_by_sources: bool
+    reason: str = ""
+
+
+SCORE = {"yes": 1.0, "partially": 0.5, "no": 0.0}
 
 
 # ----------------------------------------------------------------------------
 # Metrics
 # ----------------------------------------------------------------------------
 def retrieval_metrics(retrieved: list[str], gold: list[str], k: int = TOP_K) -> dict:
-    """recall@k: share of gold docs found in the top-k docs; mrr: 1/rank of the first gold doc."""
+    """recall@k: share of gold docs found in the top-k docs; mrr: 1/rank of the first gold doc;
+    ndcg@k: rewards gold docs ranked high (binary relevance, 1 / log2(rank + 1), normalised)."""
     if not gold:
-        return {"recall@k": None, "hit@k": None, "mrr": None}
+        return {"recall@k": None, "hit@k": None, "mrr": None, "ndcg@k": None}
     top = retrieved[:k]
     found = [d for d in gold if d in top]
     first = next((i + 1 for i, d in enumerate(retrieved) if d in gold), None)
-    return {"recall@k": len(found) / len(gold), "hit@k": float(bool(found)), "mrr": 1 / first if first else 0.0}
+    dcg = sum(1 / math.log2(rank + 2) for rank, d in enumerate(top) if d in gold)
+    ideal = sum(1 / math.log2(rank + 2) for rank in range(min(len(gold), k)))
+    return {"recall@k": len(found) / len(gold), "hit@k": float(bool(found)),
+            "mrr": 1 / first if first else 0.0, "ndcg@k": dcg / ideal}
 
 
 def citation_metrics(sources: list[str], gold: list[str], in_corpus: bool) -> dict:
@@ -60,19 +84,29 @@ def citation_metrics(sources: list[str], gold: list[str], in_corpus: bool) -> di
     return {"citation_precision": sum(s in gold for s in sources) / len(sources), "abstained": None}
 
 
-def judge(llm: LLM, q: dict, answer: str) -> dict:
-    """LLM-as-a-judge with a different model than the assistant. Its cost is tracked separately."""
+def sources_text(row: dict, chunk_by_id: dict) -> str:
+    """What the assistant actually received: the retrieved chunks and the tool results."""
+    parts = [chunk_by_id[c]["text"] for c in row.get("retrieved_chunks", []) if c in chunk_by_id]
+    parts += [f"[outil {t['name']}] {t['result_preview']}" for t in row.get("tool_calls", [])]
+    return "\n\n".join(parts)[:12000]
+
+
+def judge(llm: LLM, q: dict, answer: str, sources: str) -> dict:
+    """LLM-as-a-judge from another model family than the assistant (avoids self-preference).
+    Its cost is tracked separately from the assistant's cost."""
     tracker = Tracker()
     prompt = (JUDGE_PROMPT.replace("{category}", q.get("category", ""))
               .replace("{question}", q["question"]).replace("{reference}", q["answer"])
-              .replace("{answer}", answer))
+              .replace("{sources}", sources or "(aucune)").replace("{answer}", answer))
     try:
         msg, _ = llm.chat([{"role": "user", "content": prompt}], tracker, json_mode=True)
-        verdict = json.loads(msg.content)
-        return {"correct": bool(verdict.get("correct")), "reason": verdict.get("reason", ""),
+        v = Verdict.model_validate_json(msg.content)
+        return {"verdict": v.correct, "correct": v.correct == "yes", "score": SCORE[v.correct],
+                "supported": v.supported_by_sources, "reason": v.reason,
                 "judge_cost_usd": round(tracker.cost_usd, 6)}
     except Exception as e:
-        return {"correct": None, "reason": f"judge error: {e}", "judge_cost_usd": round(tracker.cost_usd, 6)}
+        return {"verdict": None, "correct": None, "score": None, "supported": None,
+                "reason": f"judge error: {e}", "judge_cost_usd": round(tracker.cost_usd, 6)}
 
 
 def mean(values) -> float | None:
@@ -92,7 +126,10 @@ def summarize(rows: list[dict]) -> dict:
             "recall@k": mean(r.get("recall@k") for r in rs),
             "hit@k": mean(r.get("hit@k") for r in rs),
             "mrr": mean(r.get("mrr") for r in rs),
+            "ndcg@k": mean(r.get("ndcg@k") for r in rs),
             "judged_correct": mean(None if r.get("correct") is None else float(r["correct"]) for r in rs),
+            "judged_score": mean(r.get("score") for r in rs),
+            "grounded": mean(None if r.get("supported") is None else float(r["supported"]) for r in rs),
             "citation_precision": mean(r.get("citation_precision") for r in rs),
             "abstention_rate": mean(None if r.get("abstained") is None else float(r["abstained"]) for r in rs),
             "latency_mean_s": mean(r.get("latency_s") for r in rs),
@@ -110,7 +147,8 @@ def summarize(rows: list[dict]) -> dict:
 
 
 def write_markdown(summary: dict, path: Path, config: dict) -> None:
-    cols = ["n", "recall@k", "mrr", "judged_correct", "citation_precision", "abstention_rate",
+    cols = ["n", "recall@k", "mrr", "ndcg@k", "judged_correct", "judged_score", "grounded",
+            "citation_precision", "abstention_rate",
             "latency_mean_s", "latency_p95_s", "tool_calls_mean", "cost_total_usd"]
     lines = [f"# Evaluation summary\n\nConfig: `{json.dumps(config)}`\n",
              "| group | " + " | ".join(cols) + " |", "|---" * (len(cols) + 1) + "|"]
@@ -123,6 +161,7 @@ def rejudge(old_path: str, questions: list[dict], out: Path) -> None:
     """Re-score old answers: same answers, current golden set and judge prompt.
     Separates 'better evaluation' from 'better assistant' in the before/after comparison."""
     by_id = {q["id"]: q for q in questions}
+    chunk_by_id = {c["chunk_id"]: c for c in load_chunks()}
     judge_llm = LLM("openrouter", JUDGE_MODEL)
     rows = []
     with (out / "results.jsonl").open("w", encoding="utf-8") as fh:
@@ -137,10 +176,10 @@ def rejudge(old_path: str, questions: list[dict], out: Path) -> None:
             initial = doc_ids([{"code": c.split("#")[0]} for c in row["retrieved_chunks"]])
             row.update(retrieval_metrics(initial, q["gold_docs"]))
             row.update(citation_metrics(row["sources"], q["gold_docs"], row["in_corpus"]))
-            row.update(judge(judge_llm, q, row["answer"]))
+            row.update(judge(judge_llm, q, row["answer"], sources_text(row, chunk_by_id)))
             rows.append(row)
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-            print(f"{row['id']} correct={row['correct']}")
+            print(f"{row["id"]} verdict={row["verdict"]} supported={row["supported"]}")
     config = {"rejudged_from": old_path, "model": rows[0].get("model") if rows else None, "judge": JUDGE_MODEL}
     summary = {"config": config, **summarize(rows)}
     (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -183,8 +222,13 @@ def main() -> None:
         retriever = assistant.retriever
     judge_llm = None
     if not (args.retrieval_only or args.no_judge):
-        judge_llm = LLM("openrouter", JUDGE_MODEL)
+        if HAS_API_KEY:
+            judge_llm = LLM("openrouter", JUDGE_MODEL)
+        else:  # the judge needs an API model; everything else still runs locally
+            print("No OPENROUTER_API_KEY: answers are generated locally, the LLM judge is skipped "
+                  "(retrieval, citation, cost and latency metrics are still computed).")
 
+    chunk_by_id = {c["chunk_id"]: c for c in retriever.chunks}
     rows = []
     with (out / "results.jsonl").open("w", encoding="utf-8") as fh:
         for i, q in enumerate(questions, 1):
@@ -201,7 +245,7 @@ def main() -> None:
                     initial = doc_ids([{"code": c.split("#")[0]} for c in result["retrieved_chunks"]])
                     row.update(citation_metrics(result["sources"], q["gold_docs"], result["in_corpus"]))
                     if judge_llm:
-                        row.update(judge(judge_llm, q, result["answer"]))
+                        row.update(judge(judge_llm, q, result["answer"], sources_text(row, chunk_by_id)))
                 # retrieval metrics are computed on the initial RAG retrieval (same for every model)
                 row.update(retrieval_metrics(initial, q["gold_docs"]))
             except Exception as e:
@@ -209,7 +253,7 @@ def main() -> None:
             rows.append(row)
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
             fh.flush()
-            print(f"[{i}/{len(questions)}] {q['id']} recall={row.get('recall@k')} correct={row.get('correct')} "
+            print(f"[{i}/{len(questions)}] {q['id']} recall={row.get('recall@k')} verdict={row.get('verdict')} "
                   f"latency={row.get('latency_s')}s {row.get('error', '')}")
 
     config = {"mode": args.mode, "retrieval_only": args.retrieval_only,

@@ -32,6 +32,18 @@ def openrouter_prices() -> dict[str, tuple[float, float]]:
         return {}
 
 
+def check_ollama(base_url: str, model: str) -> None:
+    """Fail early with a clear message if Ollama is not running or the model is not pulled."""
+    try:
+        tags = requests.get(base_url.replace("/v1", "/api/tags"), timeout=5).json()["models"]
+    except Exception:
+        raise RuntimeError("Ollama is not reachable: start the Ollama app (or `ollama serve`), "
+                           "or put an OPENROUTER_API_KEY in .env to use the API model.") from None
+    names = {t["name"] for t in tags} | {t["name"].removesuffix(":latest") for t in tags}
+    if model not in names:
+        raise RuntimeError(f"Ollama model '{model}' is not installed: run `ollama pull {model}`.")
+
+
 class LLM:
     def __init__(self, backend: str = DEFAULT_BACKEND, model: str | None = None):
         cfg = BACKENDS[backend]
@@ -39,6 +51,8 @@ class LLM:
             raise RuntimeError("OPENROUTER_API_KEY is missing: copy .env.example to .env and fill it in.")
         self.backend = backend
         self.model = model or cfg["model"]
+        if backend == "ollama":
+            check_ollama(cfg["base_url"], self.model)
         self.client = OpenAI(base_url=cfg["base_url"], api_key=cfg["api_key"], timeout=120)
 
     def chat(self, messages: list[dict], tracker: Tracker, tools: list | None = None,
