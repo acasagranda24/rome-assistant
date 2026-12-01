@@ -9,7 +9,7 @@ from rag.agent import Assistant
 from rag.config import AVAILABLE_APIS, BACKENDS, DEFAULT_BACKEND, key_source
 from rag.tools import fiches
 
-st.set_page_config(page_title="Orientation ROME", page_icon="🧭", layout="centered")
+st.set_page_config(page_title="ROME career guidance", page_icon="🧭", layout="centered")
 
 # A little CSS: source "chips" and a quieter page. Nothing else is restyled.
 st.markdown("""
@@ -43,36 +43,36 @@ def installed_ollama_models() -> list[str]:
 
 
 with st.sidebar:
-    st.markdown("### 🧭 Orientation ROME")
-    st.caption("541 fiches métiers France Travail (ROME v62) · domaines M et K")
+    st.markdown("### 🧭 ROME career guidance")
+    st.caption("541 France Travail job sheets (ROME v62) · domains M and K")
 
     options = ["ollama"] + AVAILABLE_APIS  # local first, then every API whose key is in .env
-    labels = {"ollama": "Local (Ollama)", "openrouter": "API OpenRouter", "openai": "API OpenAI",
-              "anthropic": "API Anthropic"}
-    backend = st.radio("Modèle", options, index=options.index(DEFAULT_BACKEND) if DEFAULT_BACKEND in options else 0,
+    labels = {"ollama": "Local (Ollama)", "openrouter": "OpenRouter API", "openai": "OpenAI API",
+              "anthropic": "Anthropic API"}
+    backend = st.radio("Model", options, index=options.index(DEFAULT_BACKEND) if DEFAULT_BACKEND in options else 0,
                        format_func=labels.get)
     if backend == "ollama":
         local = installed_ollama_models()
         default = BACKENDS["ollama"]["model"]
-        model = st.selectbox("Modèle local", local, index=local.index(default) if default in local else 0) \
-            if local else st.text_input("Modèle local", default)
+        model = st.selectbox("Local model", local, index=local.index(default) if default in local else 0) \
+            if local else st.text_input("Local model", default)
         if not local:
-            st.warning("Ollama ne répond pas : lancez l'application Ollama.")
+            st.warning("Ollama is not responding: start the Ollama app.")
     else:
         model = BACKENDS[backend]["model"]
-        st.caption(f"`{model}` · clé : {key_source(backend)}")
+        st.caption(f"`{model}` · key: {key_source(backend)}")
 
-    with st.expander("Réglages avancés"):
-        mode = st.selectbox("Recherche", ["hybrid_rerank", "hybrid", "dense", "bm25"],
-                            help="hybrid_rerank = BM25 + embeddings, fusion RRF, puis reranker (meilleur).")
+    with st.expander("Advanced settings"):
+        mode = st.selectbox("Retrieval", ["hybrid_rerank", "hybrid", "dense", "bm25"],
+                            help="hybrid_rerank = BM25 + embeddings, RRF fusion, then reranker (best).")
 
-    if st.button("Nouvelle conversation", use_container_width=True):
+    if st.button("New conversation", use_container_width=True):
         st.session_state.messages = []
         st.rerun()
-    st.caption("Chaque question est traitée indépendamment (pas de mémoire entre les questions).")
+    st.caption("Each question is answered on its own (no memory between questions).")
 
 
-@st.cache_resource(show_spinner="Chargement des index et des modèles…")
+@st.cache_resource(show_spinner="Loading indexes and models…")
 def get_assistant(backend: str, model: str, mode: str) -> Assistant:
     return Assistant(backend=backend, model=model, mode=mode)
 
@@ -83,29 +83,29 @@ def get_assistant(backend: str, model: str, mode: str) -> Assistant:
 def render_answer(result: dict) -> None:
     st.markdown(result["answer"])
     if not result["in_corpus"]:
-        st.caption("ℹ️ Information absente du corpus : l'assistant ne répond pas de mémoire.")
+        st.caption("ℹ️ The assistant says this information is not in the corpus.")
 
     if result["sources"]:
         chips = "".join(
-            f'<span class="chip"><b>{c}</b>{fiches()[c]["title"] if c in fiches() else "hors corpus"}</span>'
+            f'<span class="chip"><b>{c}</b>{fiches()[c]["title"] if c in fiches() else "outside the corpus"}</span>'
             for c in result["sources"])
         st.markdown(chips, unsafe_allow_html=True)
 
-    tools = ", ".join(t["name"] for t in result["tool_calls"]) or "aucun"
+    tools = ", ".join(t["name"] for t in result["tool_calls"]) or "none"
     st.markdown(
         f'<div class="muted">{result["latency_s"]} s · {result["tokens_in"]} → {result["tokens_out"]} tokens · '
-        f'${result["cost_usd"]:.5f} · outils : {tools} · {result["model"]}</div>', unsafe_allow_html=True)
+        f'${result["cost_usd"]:.5f} · tools: {tools} · {result["model"]}</div>', unsafe_allow_html=True)
 
-    with st.expander("Trace de l'agent"):
-        st.markdown("**Fiches retrouvées par la recherche hybride**")
+    with st.expander("Agent trace"):
+        st.markdown("**Chunks retrieved by hybrid search**")
         st.code(", ".join(result["retrieved_chunks"]), language=None)
         for i, call in enumerate(result["tool_calls"], 1):
-            st.markdown(f"**Appel d'outil {i} : `{call['name']}`** `{call['arguments']}`")
+            st.markdown(f"**Tool call {i}: `{call['name']}`** `{call['arguments']}`")
             st.code(call["result_preview"][:800], language="json")
         if result["invalid_citations"]:
-            st.warning(f"Citations rejetées (jamais vues dans le contexte) : {result['invalid_citations']}")
-        st.caption(f"Arrêt : {result['stop_reason']} · appels LLM : {result['llm_calls']}"
-                   + (f" · JSON réparé ({result['validation_error'][:60]}…)" if result["validation_error"] else ""))
+            st.warning(f"Rejected citations (never seen in the context): {result['invalid_citations']}")
+        st.caption(f"Stop reason: {result['stop_reason']} · LLM calls: {result['llm_calls']}"
+                   + (f" · JSON repaired ({result['validation_error'][:60]}…)" if result["validation_error"] else ""))
 
 
 # ----------------------------------------------------------------------------
@@ -115,12 +115,13 @@ if "messages" not in st.session_state:
     st.session_state.messages = []
 
 # Read the new question first, so the welcome screen disappears as soon as one is asked.
-question = st.chat_input("Posez votre question sur un métier…") or st.session_state.pop("pending", None)
+question = st.chat_input("Ask about a job, in French (e.g. Comment devenir notaire ?)…") or st.session_state.pop("pending", None)
 
 if not st.session_state.messages and not question:
-    st.markdown("## Que voulez-vous savoir sur un métier ?")
-    st.markdown('<p class="muted">Diplômes, conditions de travail, compétences, évolutions et reconversions — '
-                "chaque réponse cite ses fiches ROME.</p>", unsafe_allow_html=True)
+    st.markdown("## What would you like to know about a job?")
+    st.markdown('<p class="muted">Diplomas, working conditions, skills, career moves and career changes. '
+                "Every answer cites its ROME job sheets. Ask in French: the job sheets are in French.</p>",
+                unsafe_allow_html=True)
     cols = st.columns(2)
     for i, example in enumerate(EXAMPLES):
         if cols[i % 2].button(example, use_container_width=True):
@@ -140,7 +141,7 @@ if question:
         st.markdown(question)
     with st.chat_message("assistant"):
         try:
-            with st.spinner("Recherche dans les fiches…"):
+            with st.spinner("Searching the job sheets…"):
                 result = get_assistant(backend, model, mode).ask(question)
         except Exception as e:  # e.g. Ollama not running, network error
             st.error(str(e))
