@@ -27,12 +27,28 @@ load_dotenv(ROOT / ".env")
 EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
 RERANKER_MODEL = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
 
-# Two backends share the same OpenAI-compatible client, only the URL changes.
+# Every backend is reached with the same OpenAI-compatible client: only the URL, key and model change.
+def _key(name: str) -> str:
+    """Read an API key, ignoring the placeholders of .env.example ("sk-or-...", "sk-...", "sk-ant-...")."""
+    value = os.getenv(name, "").strip()
+    return "" if value.endswith("...") else value
+
+
 BACKENDS = {
     "openrouter": {
         "base_url": "https://openrouter.ai/api/v1",
-        "api_key": os.getenv("OPENROUTER_API_KEY", ""),
+        "api_key": _key("OPENROUTER_API_KEY"),
         "model": os.getenv("OPENROUTER_MODEL", "mistralai/mistral-small-3.2-24b-instruct"),
+    },
+    "openai": {
+        "base_url": "https://api.openai.com/v1",
+        "api_key": _key("OPENAI_API_KEY"),
+        "model": os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
+    },
+    "anthropic": {
+        "base_url": "https://api.anthropic.com/v1/",  # Anthropic's OpenAI-compatible endpoint
+        "api_key": _key("ANTHROPIC_API_KEY"),
+        "model": os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5"),
     },
     "ollama": {
         "base_url": os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1"),
@@ -40,15 +56,19 @@ BACKENDS = {
         "model": os.getenv("OLLAMA_MODEL", "qwen2.5:7b"),
     },
 }
-# Local first: without an OpenRouter key, everything runs on Ollama.
-HAS_API_KEY = BACKENDS["openrouter"]["api_key"] not in ("", "sk-or-...")  # "sk-or-..." = untouched .env.example
-DEFAULT_BACKEND = os.getenv("LLM_BACKEND") or ("openrouter" if HAS_API_KEY else "ollama")
+API_BACKENDS = ["openrouter", "openai", "anthropic"]  # order of preference
+AVAILABLE_APIS = [b for b in API_BACKENDS if BACKENDS[b]["api_key"]]
+HAS_API_KEY = bool(AVAILABLE_APIS)
+
+# The first API whose key is in .env, otherwise the local model (local first).
+DEFAULT_BACKEND = os.getenv("LLM_BACKEND") or (AVAILABLE_APIS[0] if AVAILABLE_APIS else "ollama")
 
 # The judge must come from another model family than the assistant (avoids self-preference).
-# API judge by default when a key exists, otherwise a local judge through Ollama.
-JUDGE_BACKEND = os.getenv("JUDGE_BACKEND") or ("openrouter" if HAS_API_KEY else "ollama")
-JUDGE_MODELS = {"openrouter": "openai/gpt-4o-mini", "ollama": "llama3.1:8b"}
-JUDGE_MODEL = os.getenv("JUDGE_MODEL") or JUDGE_MODELS[JUDGE_BACKEND]
+# By default eval/run_eval.py takes the first available judge of another family, in this order.
+JUDGE_MODELS = {"openrouter": "openai/gpt-4o-mini", "openai": "gpt-4.1-mini",
+                "anthropic": "claude-haiku-5-5", "ollama": "llama3.1:8b"}
+JUDGE_BACKEND = os.getenv("JUDGE_BACKEND")  # None = automatic choice
+JUDGE_MODEL = os.getenv("JUDGE_MODEL")      # None = JUDGE_MODELS[backend]
 
 # --- Retrieval / agent settings -------------------------------------------------
 TOP_K = 5            # chunks given to the LLM

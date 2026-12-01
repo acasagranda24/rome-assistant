@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # make `rag` importable
 
-from rag.config import JUDGE_BACKEND, JUDGE_MODEL, JUDGE_MODELS, TOP_K  # noqa: E402
+from rag.config import AVAILABLE_APIS, JUDGE_BACKEND, JUDGE_MODEL, JUDGE_MODELS, TOP_K  # noqa: E402
 from rag.llm import LLM, Tracker  # noqa: E402
 from rag.retriever import Retriever, doc_ids, load_chunks  # noqa: E402
 
@@ -120,7 +120,7 @@ def parse_verdict(text: str) -> Verdict:
     return Verdict.model_validate(data)
 
 
-FAMILIES = ["qwen", "mistral", "ministral", "llama", "gpt", "openai", "gemini", "gemma", "deepseek", "phi"]
+FAMILIES = ["qwen", "mistral", "ministral", "llama", "gpt", "openai", "claude", "gemini", "gemma", "deepseek", "phi"]
 
 
 def family(model: str) -> str:
@@ -130,17 +130,27 @@ def family(model: str) -> str:
     return {"ministral": "mistral", "openai": "gpt"}.get(fam, fam)
 
 
-def make_judge(backend: str, model: str | None, assistant_model: str | None) -> LLM | None:
-    """Build the judge, or return None (with a message) if it cannot run."""
-    model = model or (JUDGE_MODEL if backend == JUDGE_BACKEND else JUDGE_MODELS[backend])
-    if assistant_model and family(model) == family(assistant_model.split(":", 1)[-1]):
-        print(f"WARNING: judge {model} and assistant {assistant_model} are from the same family "
-              "(self-preference bias): pick another --judge-model.")
-    try:
-        return LLM(backend, model)
-    except RuntimeError as e:  # no API key, Ollama down, model not pulled
-        print(f"LLM judge skipped: {e}")
-        return None
+def make_judge(backend: str | None, model: str | None, assistant_model: str | None) -> LLM | None:
+    """Build the judge, or return None (with a message) if it cannot run.
+    backend=None: first available judge (APIs with a key, then Ollama) from another family than the assistant."""
+    assistant_family = family(assistant_model.split(":", 1)[-1]) if assistant_model else None
+    if backend:
+        candidates = [(backend, model or JUDGE_MODELS[backend])]
+    else:
+        candidates = [(b, JUDGE_MODELS[b]) for b in AVAILABLE_APIS + ["ollama"]]
+        candidates = [c for c in candidates if family(c[1]) != assistant_family] or candidates
+    for b, m in candidates:
+        if family(m) == assistant_family:
+            print(f"WARNING: judge {m} and assistant {assistant_model} are from the same family "
+                  "(self-preference bias): pick another --judge-model.")
+        try:
+            judge_llm = LLM(b, m)
+            print(f"LLM judge: {b}:{m}")
+            return judge_llm
+        except RuntimeError as e:  # no API key, Ollama down, model not pulled
+            print(f"Judge {b}:{m} unavailable: {e}")
+    print("LLM judge skipped: retrieval, citation, cost and latency metrics are still computed.")
+    return None
 
 
 def mean(values) -> float | None:
@@ -197,7 +207,7 @@ def rejudge(old_path: str, questions: list[dict], out: Path, judge_backend: str,
     by_id = {q["id"]: q for q in questions}
     chunk_by_id = {c["chunk_id"]: c for c in load_chunks()}
     first = json.loads(open(old_path, encoding="utf-8").readline())
-    judge_llm = make_judge(judge_backend, judge_model, first.get("model"))
+    judge_llm = make_judge(judge_backend, judge_model or JUDGE_MODEL, first.get("model"))
     if judge_llm is None:
         return
     rows = []
@@ -232,13 +242,15 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--questions", default="eval/golden.jsonl")
     parser.add_argument("--out", default="eval/")
-    parser.add_argument("--backend", default=None, help="openrouter | ollama (default: from .env)")
+    parser.add_argument("--backend", default=None, choices=["openrouter", "openai", "anthropic", "ollama"],
+                        help="assistant model (default: first API key found in .env, else local Ollama)")
     parser.add_argument("--model", default=None)
     parser.add_argument("--mode", default="hybrid_rerank", choices=["bm25", "dense", "hybrid", "hybrid_rerank"])
     parser.add_argument("--retrieval-only", action="store_true", help="no LLM: only retrieval metrics (fast, free)")
     parser.add_argument("--no-judge", action="store_true")
-    parser.add_argument("--judge-backend", default=JUDGE_BACKEND, choices=["openrouter", "ollama"],
-                        help="where the LLM judge runs (default: API if a key exists, else local)")
+    parser.add_argument("--judge-backend", default=JUDGE_BACKEND, choices=["openrouter", "openai", "anthropic", "ollama"],
+                        help="where the LLM judge runs (default: first available API key of another family "
+                             "than the assistant, else local)")
     parser.add_argument("--judge-model", default=None,
                         help=f"judge model (default: {JUDGE_MODELS}); must be another family than the assistant")
     parser.add_argument("--limit", type=int, default=None, help="only the first N questions")
@@ -264,7 +276,8 @@ def main() -> None:
         retriever = assistant.retriever
     judge_llm = None
     if not (args.retrieval_only or args.no_judge):
-        judge_llm = make_judge(args.judge_backend, args.judge_model, f"{assistant.llm.backend}:{assistant.llm.model}")
+        judge_llm = make_judge(args.judge_backend, args.judge_model or JUDGE_MODEL,
+                               f"{assistant.llm.backend}:{assistant.llm.model}")
 
     chunk_by_id = {c["chunk_id"]: c for c in retriever.chunks}
     rows = []

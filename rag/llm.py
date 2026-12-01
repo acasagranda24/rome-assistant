@@ -1,11 +1,12 @@
 """One OpenAI-compatible client for both OpenRouter (API) and Ollama (local),
 plus a Tracker that records tokens, cost and latency of every call."""
+import re
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 
 import requests
-from openai import OpenAI
+from openai import BadRequestError, OpenAI
 
 from rag.config import BACKENDS, DEFAULT_BACKEND
 
@@ -47,8 +48,8 @@ def check_ollama(base_url: str, model: str) -> None:
 class LLM:
     def __init__(self, backend: str = DEFAULT_BACKEND, model: str | None = None):
         cfg = BACKENDS[backend]
-        if backend == "openrouter" and not cfg["api_key"]:
-            raise RuntimeError("OPENROUTER_API_KEY is missing: copy .env.example to .env and fill it in.")
+        if backend != "ollama" and not cfg["api_key"]:
+            raise RuntimeError(f"{backend.upper()}_API_KEY is missing in .env (see .env.example).")
         self.backend = backend
         self.model = model or cfg["model"]
         if backend == "ollama":
@@ -58,16 +59,24 @@ class LLM:
     def chat(self, messages: list[dict], tracker: Tracker, tools: list | None = None,
              json_mode: bool = False, temperature: float = 0.0):
         """Send one request and record its usage. Returns (message, finish_reason)."""
-        kwargs = {"model": self.model, "messages": messages, "temperature": temperature}
+        kwargs = {"model": self.model, "messages": messages}
+        if self.backend != "anthropic":  # recent Claude models reject any temperature below 1
+            kwargs["temperature"] = temperature
         if tools:
             kwargs["tools"] = tools
-        if json_mode:
+        if json_mode and self.backend != "anthropic":  # Anthropic refuses json_object: the prompt asks for JSON
             kwargs["response_format"] = {"type": "json_object"}
         if self.backend == "openrouter":
             kwargs["extra_body"] = {"usage": {"include": True}}  # ask OpenRouter for the real cost
 
         start = time.perf_counter()
-        response = self.client.chat.completions.create(**kwargs)
+        try:
+            response = self.client.chat.completions.create(**kwargs)
+        except BadRequestError as e:  # e.g. reasoning models that only accept the default temperature
+            if "temperature" not in str(e) or "temperature" not in kwargs:
+                raise
+            kwargs.pop("temperature")
+            response = self.client.chat.completions.create(**kwargs)
         latency = time.perf_counter() - start
 
         usage = response.usage
@@ -90,5 +99,24 @@ class LLM:
         reported = getattr(usage, "cost", None) if usage else None
         if reported is not None:
             return float(reported)
-        price_in, price_out = openrouter_prices().get(self.model, (0.0, 0.0))
+        price_in, price_out = self._price()
         return t_in * price_in + t_out * price_out
+
+    def _price(self) -> tuple[float, float]:
+        """Price per token from OpenRouter's public list: 'openai/gpt-4.1-mini', 'anthropic/claude-haiku-5.5'..."""
+        prices = openrouter_prices()
+        if self.backend == "openrouter":
+            candidates = [self.model]
+        else:
+            dotted = re.sub(r"-(\d+)-(\d+)$", r"-\1.\2", self.model)  # claude-haiku-5-5 -> claude-haiku-5.5
+            candidates = [f"{self.backend}/{self.model}", f"{self.backend}/{dotted}"]
+        for c in candidates:
+            if c in prices:
+                return prices[c]
+        if self.model not in _UNKNOWN_PRICE:
+            _UNKNOWN_PRICE.add(self.model)
+            print(f"WARNING: no public price found for {self.backend}:{self.model}, its cost is counted as 0.")
+        return 0.0, 0.0
+
+
+_UNKNOWN_PRICE: set[str] = set()

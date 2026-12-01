@@ -47,11 +47,30 @@ uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/oll
 
 | Role | Model | Where |
 |---|---|---|
-| Embeddings | `intfloat/multilingual-e5-small` (118M params, 384 dims) | local, sentence-transformers 6.3.0 |
+| Embeddings | `intfloat/multilingual-e5-small` (118M params, 384 dims) | local, sentence-transformers |
 | Reranker | `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1` (multilingual cross-encoder) | local |
-| LLM (API) | `mistralai/mistral-small-3.2-24b-instruct` | OpenRouter |
-| LLM (local) | `qwen2.5:7b` (Q4_K_M) | Ollama |
-| Judge | `openai/gpt-4o-mini` (different family from the evaluated model) | OpenRouter |
+| LLM (local, default without key) | `qwen2.5:7b` (Q4_K_M) | Ollama |
+| LLM (API, used in our runs) | `mistralai/mistral-small-3.2-24b-instruct` | OpenRouter |
+| LLM (API, also supported) | `gpt-4.1-mini` / `claude-haiku-5-5` | OpenAI / Anthropic (OpenAI-compatible endpoints) |
+| Judge | `openai/gpt-4o-mini` (OpenRouter), else `gpt-4.1-mini`, `claude-haiku-5-5`, else `llama3.1:8b` (Ollama) — always another family than the assistant | API or local |
+
+**Which model runs?** The assistant uses the first key found in `.env`: OpenRouter, then OpenAI,
+then Anthropic. With no key it runs on Ollama. The judge is the first available one from **another
+model family** than the assistant. Examples:
+
+| Keys in `.env` | Assistant | Judge |
+|---|---|---|
+| none | Ollama `qwen2.5:7b` | Ollama `llama3.1:8b` |
+| OpenRouter | `mistral-small-3.2` | `gpt-4o-mini` |
+| OpenAI only | `gpt-4.1-mini` | Ollama `llama3.1:8b` |
+| Anthropic only | `claude-haiku-5-5` | Ollama `llama3.1:8b` |
+| OpenAI + Anthropic | `gpt-4.1-mini` | `claude-haiku-5-5` |
+
+Override with `--backend` / `--model` and `--judge-backend` / `--judge-model`, or `LLM_BACKEND` /
+`JUDGE_BACKEND` in `.env`. Only OpenRouter and Ollama were run end to end. The OpenAI and Anthropic
+paths are tested offline only (request parameters, cost lookup), with no real keys. Anthropic's
+endpoint refuses `temperature < 1` and `json_object`, so neither is sent: the JSON is still enforced by the
+prompt + Pydantic validation.
 
 Main libraries: openai 3.59.0, pydantic 2.14.4, rank-bm25 0.2.2, torch 2.15.0, transformers 5.24.1, streamlit 1.67.0.
 

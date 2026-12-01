@@ -6,7 +6,7 @@ import requests
 import streamlit as st
 
 from rag.agent import Assistant
-from rag.config import BACKENDS, DEFAULT_BACKEND, HAS_API_KEY
+from rag.config import AVAILABLE_APIS, BACKENDS, DEFAULT_BACKEND
 from rag.tools import fiches
 
 st.set_page_config(page_title="Orientation ROME", page_icon="🧭", layout="centered")
@@ -46,9 +46,11 @@ with st.sidebar:
     st.markdown("### 🧭 Orientation ROME")
     st.caption("541 fiches métiers France Travail (ROME v62) · domaines M et K")
 
-    options = ["ollama", "openrouter"] if HAS_API_KEY else ["ollama"]
+    options = ["ollama"] + AVAILABLE_APIS  # local first, then every API whose key is in .env
+    labels = {"ollama": "Local (Ollama)", "openrouter": "API OpenRouter", "openai": "API OpenAI",
+              "anthropic": "API Anthropic"}
     backend = st.radio("Modèle", options, index=options.index(DEFAULT_BACKEND) if DEFAULT_BACKEND in options else 0,
-                       format_func=lambda b: "Local (Ollama)" if b == "ollama" else "API (OpenRouter)")
+                       format_func=labels.get)
     if backend == "ollama":
         local = installed_ollama_models()
         default = BACKENDS["ollama"]["model"]
@@ -57,7 +59,7 @@ with st.sidebar:
         if not local:
             st.warning("Ollama ne répond pas : lancez l'application Ollama.")
     else:
-        model = BACKENDS["openrouter"]["model"]
+        model = BACKENDS[backend]["model"]
         st.caption(f"`{model}`")
 
     with st.expander("Réglages avancés"):
