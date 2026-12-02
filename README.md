@@ -184,24 +184,29 @@ How to read it:
   found no relevant sheet, yet the verdict is "yes") and h015 (job-market forecast, "no" for both models)
   should be read before the defence.
 
-### Retrieval ablation (measured, 34 questions with gold docs, k = 5 chunks)
+### Retrieval ablation (measured on the MacBook Air, 34 questions with gold docs, k = 5 chunks)
 
-| Retriever | recall@5 | hit@5 | MRR | latency / query (dev container, 2 CPU, no GPU) |
-|---|---|---|---|---|
-| BM25 only | 0.915 | 0.971 | 0.696 | < 0.01 s |
-| Dense only (e5-small) | 0.915 | 0.971 | 0.941 | 0.02 s |
-| Hybrid (RRF) | 0.923 | 1.000 | 0.868 | 0.04 s |
-| **Hybrid + rerank** | **0.934** | **1.000** | **0.951** | 3.2 s (median) |
+| Retriever | recall@5 | hit@5 | MRR | nDCG@5 | latency / query (median) |
+|---|---|---|---|---|---|
+| BM25 only | 0.920 | 0.971 | 0.718 | 0.753 | 0.002 s |
+| Dense only (e5-small) | 0.911 | 0.971 | 0.941 | 0.907 | 0.011 s |
+| Hybrid (RRF) | 0.918 | 1.000 | 0.868 | 0.857 | 0.009 s |
+| **Hybrid + rerank** | **0.939** | **1.000** | **0.951** | **0.925** | **0.25 s** |
 
-**These latencies were not measured on the same machine as the rest.** The ablation ran in our
-development container (Linux, 2 virtual CPUs, no GPU), where the cross-encoder reranker is slow. The
-end-to-end runs ran on a MacBook Air (Apple Silicon), where the same reranker takes a fraction of
-that. That is why a full answer there (retrieval + reranker + LLM) takes 3.4 s on average, less
-than the reranker alone in the container. The latencies are the median per query, without the first
-query of each run: the first one also loads the models (9–14 s, cold start). The quality metrics
-(recall, MRR) do not depend on the machine.
+Measured on the same laptop as the end-to-end runs (MacBook Air, Apple Silicon), on the final golden
+set. Latency is the median per query without the first query of each run, which also loads the
+models (5–10 s, cold start). The reranker is the slowest retrieval step but stays small next to the
+LLM call: a full answer takes 3.4 s on average.
 
-Reproduce (on any machine; quality numbers are identical, latencies are those of the machine):
+An earlier version of this table was measured on 25 November in our development container (Linux,
+2 CPUs, no GPU), before the golden set was corrected. Two differences, both explained:
+- **Recall / MRR:** only one question differs, q033, whose gold list was corrected in v2 (2 → 3 job
+  sheets, see the v2 review). Every other question gets exactly the same retrieval results on both
+  machines: retrieval quality does not depend on the machine.
+- **Latency:** the reranker took 3.2 s per query on the container's 2 CPUs, against 0.25 s on the
+  MacBook Air (about 13× faster). Reranking cost is highly hardware-dependent.
+
+Reproduce (on any machine: quality numbers are identical for the same golden set, latencies are those of the machine):
 `uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/retrieval_bm25 --mode bm25 --retrieval-only`
 (and `dense`, `hybrid`, `hybrid_rerank`).
 
@@ -373,9 +378,9 @@ Caveat: with 40 questions, one answer is 2.5 points, and two runs of the same ve
   Greffier, Pentesteur...). We widened the gold lists. Lesson: open questions need wide gold sets.
 - **BM25 confuses close jobs** (Notaire vs Clerc de notaire, Psychologue vs Psychologue scolaire):
   correct doc in top-5 but low MRR. Dense + reranking fix the ranking.
-- **Reranking is the slowest retrieval step**: about 3 s per question on a small CPU-only server, much
-  less on a laptop with Apple Silicon, for +0.08 MRR over hybrid without reranking. That is acceptable
-  for a chat; on a CPU-only server the reranker would be the first thing to optimise (fewer candidates, smaller model).
+- **Reranking is the slowest retrieval step and depends a lot on the hardware**: 0.25 s per question
+  on a MacBook Air, 3.2 s on a small server with 2 CPUs and no GPU, for +0.08 MRR over hybrid without
+  reranking. On a CPU-only server, it would be the first thing to optimise (fewer candidates, smaller model).
 - **Easy golden set**: most questions name the job, so retrieval is near-perfect. Real users
   describe themselves vaguely or use slang. The held-out set confirms it: MRR drops from 0.95 to 0.81,
   and "maton" (slang for prison guard) finds no relevant sheet.
