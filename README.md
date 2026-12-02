@@ -157,7 +157,8 @@ the embeddings link the slang word to the job title. It is left as it is: fixing
 ### Final results (v3 frozen, judge = `gpt-4o-mini` with verdict + groundedness)
 
 `eval/results.jsonl` is the final run of the official command
-(`uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/`).
+(`uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/`), made on 1 December on
+a MacBook Air (Apple Silicon), assistant through OpenRouter. All latencies in this table come from that laptop.
 
 | Set | Assistant | yes | score (yes=1, partially=0.5) | grounded | citation precision | latency mean / p95 | cost |
 |---|---|---|---|---|---|---|---|
@@ -185,14 +186,23 @@ How to read it:
 
 ### Retrieval ablation (measured, 34 questions with gold docs, k = 5 chunks)
 
-| Retriever | recall@5 | hit@5 | MRR | latency / query |
+| Retriever | recall@5 | hit@5 | MRR | latency / query (dev container, 2 CPU, no GPU) |
 |---|---|---|---|---|
-| BM25 only | 0.915 | 0.971 | 0.696 | 0.005 s |
-| Dense only (e5-small) | 0.915 | 0.971 | 0.941 | 0.25 s |
-| Hybrid (RRF) | 0.923 | 1.000 | 0.868 | 0.25 s |
-| **Hybrid + rerank** | **0.934** | **1.000** | **0.951** | 3.7 s (CPU) |
+| BM25 only | 0.915 | 0.971 | 0.696 | < 0.01 s |
+| Dense only (e5-small) | 0.915 | 0.971 | 0.941 | 0.02 s |
+| Hybrid (RRF) | 0.923 | 1.000 | 0.868 | 0.04 s |
+| **Hybrid + rerank** | **0.934** | **1.000** | **0.951** | 3.2 s (median) |
 
-Reproduce: `uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/retrieval_bm25 --mode bm25 --retrieval-only`
+**These latencies were not measured on the same machine as the rest.** The ablation ran in our
+development container (Linux, 2 virtual CPUs, no GPU), where the cross-encoder reranker is slow. The
+end-to-end runs ran on a MacBook Air (Apple Silicon), where the same reranker takes a fraction of
+that. That is why a full answer there (retrieval + reranker + LLM) takes 3.4 s on average, less
+than the reranker alone in the container. The latencies are the median per query, without the first
+query of each run: the first one also loads the models (9–14 s, cold start). The quality metrics
+(recall, MRR) do not depend on the machine.
+
+Reproduce (on any machine; quality numbers are identical, latencies are those of the machine):
+`uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/retrieval_bm25 --mode bm25 --retrieval-only`
 (and `dense`, `hybrid`, `hybrid_rerank`).
 
 ### Answer quality — run v1 (OpenRouter, mistral-small-3.2, judge gpt-4o-mini)
@@ -253,8 +263,28 @@ This is why we also report a human-reviewed score.
 |---|---|---|---|---|---|---|---|
 | v1 | 0.725 | **0.825** (33/40) | 1/4 | 0.30 | 0.77 | $0.011 | 6.1 / 14.1 s |
 | v2 | 0.825 | **0.800** (32/40) | 3/4 | 0.35 | 0.95 | $0.012 | 5.0 / 13.1 s |
-| **v3 (final)** | 0.850 | **0.850** (34/40) | 3/4 | 0.25 | 0.98 | $0.011 | 4.6 / 9.8 s |
-| v3, Ollama qwen2.5:7b (local, MacBook Air) | 0.750 | **0.775** (31/40) | 1/4 | 0.08 | 0.92 | $0 | 10.4 / 23.8 s |
+| **v3 (final)**, run of 29 Nov | 0.850 | **0.850** (34/40) | 3/4 | 0.25 | 0.98 | $0.011 | 4.6 / 9.8 s |
+| v3, Ollama qwen2.5:7b (local), run of 29 Nov | 0.750 | **0.775** (31/40) | 1/4 | 0.08 | 0.92 | $0 | 10.4 / 23.8 s |
+
+This table uses the **first judge** (yes/no only), on runs v1–v3 made on 29 November on the MacBook Air.
+The numbers in "Final results" above come from **another run of the same v3 code** (1 December), scored
+by the **second judge** (yes / partially / no). The two are not directly comparable:
+
+| | run of 29 Nov (`runs/v3_openrouter`) | run of 1 Dec (`eval/results.jsonl`) |
+|---|---|---|
+| Judge | yes / no | yes / partially / no + groundedness |
+| Share of "yes" | 0.850 | 0.775 (score 0.887 with partially = 0.5) |
+| Human-reviewed | 34/40 | not reviewed |
+| Latency mean / median / p95 | 4.6 / 3.7 / 9.8 s | 3.4 / — / 6.3 s |
+
+- **0.85 vs 0.775:** same code, same retrieval; the second judge can say "partially". Most of the
+  answers that the first judge accepted are now "partially" (incomplete lists, missing diploma). A share
+  of "yes" from one judge cannot be compared with a share of "yes" from the other.
+- **4.6 s vs 3.4 s:** same laptop, same model, same number of LLM calls (about 1.25 per question).
+  The difference is the latency of the OpenRouter API, which varies from day to day (provider routing,
+  load). The median of the first run (3.7 s) was already close to 3.4 s; a few slow API calls raise the mean.
+- **The answers themselves can change between two runs**, even at temperature 0: API models are not
+  strictly deterministic. This is another reason not to over-interpret differences of 1–2 answers.
 
 v3 changes (from the v2 review): `search_jobs` now tells the model that its results are only the
 closest matches. The prompt forbids answering with another job's sheet when the asked job is absent.
@@ -342,7 +372,9 @@ Caveat: with 40 questions, one answer is 2.5 points, and two runs of the same ve
   Greffier, Pentesteur...). We widened the gold lists. Lesson: open questions need wide gold sets.
 - **BM25 confuses close jobs** (Notaire vs Clerc de notaire, Psychologue vs Psychologue scolaire):
   correct doc in top-5 but low MRR. Dense + reranking fix the ranking.
-- **Reranking costs 3–4 s per question on CPU**, for +0.08 MRR over hybrid. That is acceptable for a chat, but too slow for batch use.
+- **Reranking is the slowest retrieval step**: about 3 s per question on a small CPU-only server, much
+  less on a laptop with Apple Silicon, for +0.08 MRR over hybrid without reranking. That is acceptable
+  for a chat; on a CPU-only server the reranker would be the first thing to optimise (fewer candidates, smaller model).
 - **Easy golden set**: most questions name the job, so retrieval is near-perfect. Real users
   describe themselves vaguely or use slang. The held-out set confirms it: MRR drops from 0.95 to 0.81,
   and "maton" (slang for prison guard) finds no relevant sheet.
