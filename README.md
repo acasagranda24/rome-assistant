@@ -277,10 +277,11 @@ by the **second judge** (yes / partially / no). The two are not directly compara
 | Human-reviewed | 34/40 | not reviewed |
 | Latency mean / median / p95 | 4.6 / 3.7 / 9.8 s | 3.4 / — / 6.3 s |
 
-- **0.85 vs 0.775:** same code, same retrieval; the second judge can say "partially". Most of the
-  answers that the first judge accepted are now "partially" (incomplete lists, missing diploma). A share
-  of "yes" from one judge cannot be compared with a share of "yes" from the other.
-- **4.6 s vs 3.4 s:** same laptop, same model, same number of LLM calls (about 1.25 per question).
+- **0.85 vs 0.775:** same code, same retrieval; the second judge can say "partially", and it does so for
+  9 of the 40 answers of the 1 December run (incomplete lists, missing diploma), a grade the first judge
+  did not have. A share of "yes" from one judge cannot be compared with a share of "yes" from the other.
+- **4.6 s vs 3.4 s:** same laptop, same model, same amount of work (0.25 tool calls per question
+  and about 2,800 input tokens per question in both runs).
   The difference is the latency of the OpenRouter API, which varies from day to day (provider routing,
   load). The median of the first run (3.7 s) was already close to 3.4 s; a few slow API calls raise the mean.
 - **The answers themselves can change between two runs**, even at temperature 0: API models are not
